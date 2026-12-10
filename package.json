@@ -1,0 +1,57 @@
+{
+  "name": "opennim",
+  "version": "1.0.0",
+  "description": "Global npm installer for an MCP server that gives Claude Code and OpenCode image + video generation through NVIDIA NIM (ai.api.nvidia.com).",
+  "type": "module",
+  "main": "src/server.js",
+  "bin": {
+    "opennim": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/",
+    "postinstall": "node scripts/postinstall.js",
+    "prepublishOnly": "npm test",
+    "install:claude": "node src/cli.js install --client claude --scope user",
+    "install:opencode": "node src/cli.js install --client opencode --scope user",
+    "install:all": "node src/cli.js install --client all --scope user"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "nvidia",
+    "nim",
+    "opennim",
+    "image-generation",
+    "video-generation",
+    "claude-code",
+    "opencode",
+    "installer"
+  ],
+  "author": "marlito11",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "files": [
+    "src/",
+    "scripts/",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/muischneekm-tech/opennim.git"
+  },
+  "homepage": "https://github.com/muischneekm-tech/opennim#readme",
+  "bugs": {
+    "url": "https://github.com/muischneekm-tech/opennim/issues"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.76"
+  }
+}

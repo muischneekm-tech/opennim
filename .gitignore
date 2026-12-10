@@ -1,0 +1,12 @@
+node_modules/
+npm-debug.log*
+*.tgz
+*.log
+.npmrc
+.env
+.env.*
+coverage/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
