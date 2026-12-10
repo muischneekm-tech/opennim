@@ -1,11 +1,19 @@
 # opennim
 
+[![npm version](https://img.shields.io/npm/v/opennim.svg)](https://www.npmjs.com/package/opennim)
+[![npm downloads](https://img.shields.io/npm/dm/opennim.svg)](https://www.npmjs.com/package/opennim)
+[![CI](https://github.com/muischneekm-tech/opennim/actions/workflows/ci.yml/badge.svg)](https://github.com/muischneekm-tech/opennim/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![GitHub](https://img.shields.io/badge/github-muischneekm-tech%2Fopennim-181717?logo=github)](https://github.com/muischneekm-tech/opennim)
+
 Global npm installer for an MCP server that lets **Claude Code** and **OpenCode** generate
 **images and videos with NVIDIA NIM** (`https://ai.api.nvidia.com`) – including FLUX,
 Stable Diffusion and NVIDIA Cosmos models.
 
 The AI can also **store your NVIDIA API key for you**: just tell the assistant
 *"set the NVIDIA NIM API key to nvapi-…"* and it calls the `configure_nvidia_nim` tool.
+
+**Source code & docs:** <https://github.com/muischneekm-tech/opennim>
 
 ---
 
