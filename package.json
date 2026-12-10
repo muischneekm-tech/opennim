@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test test/",
+    "test": "node scripts/run-tests.js",
     "postinstall": "node scripts/postinstall.js",
     "prepublishOnly": "npm test",
     "install:claude": "node src/cli.js install --client claude --scope user",

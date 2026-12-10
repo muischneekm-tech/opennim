@@ -75,6 +75,29 @@ with user-only permissions. The key is never returned to the model.
 Alternative: set the `NVIDIA_API_KEY` environment variable – the server uses it automatically and
 the config file is then optional.
 
+## Auto start – you never start the server yourself
+
+`opennim` is a **stdio** MCP server. Claude Code and OpenCode spawn it automatically the first
+time one of its tools is used and shut it down again when the session ends. There is no daemon,
+no port and no manual start.
+
+So the flow is simply:
+
+> you: *"generate an image of a cat wearing sunglasses"*
+> AI: calls `generate_image` → the client starts the server → the picture comes back inline
+
+If the registration is ever missing (fresh machine, moved folder, new client version), repair it
+in one command:
+
+```bash
+opennim ensure            # checks Claude Code + OpenCode and re-registers what is missing
+opennim ensure --client claude
+opennim status            # read-only overview
+```
+
+`opennim ensure` also verifies that the registered server file still exists and points it to the
+right place if not. The AI can run this command itself if the generation tools are missing.
+
 ## MCP tools
 
 | Tool | Purpose |

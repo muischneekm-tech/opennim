@@ -57,6 +57,30 @@ test("the installer can remove its entry again and keeps the file valid", () => 
   assert.ok(parsed.mcp.servers, "the servers section is kept");
 });
 
+test("ensure repairs a missing registration and is idempotent", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-cli-ensure-"));
+  const configFile = path.join(dir, "opencode.json");
+  fs.writeFileSync(configFile, `{\n  "mcp": {\n    "servers": {}\n  }\n}\n`, "utf8");
+
+  const ensure = spawnSync(
+    process.execPath,
+    [CLI, "ensure", "--client", "opencode", "--scope", "project", "--cwd", dir],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(ensure.status, 0, ensure.stderr || ensure.stdout);
+
+  const parsed = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  assert.ok(parsed.mcp.servers.opennim, "ensure did not register the server");
+
+  const second = spawnSync(
+    process.execPath,
+    [CLI, "ensure", "--client", "opencode", "--scope", "project", "--cwd", dir],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(second.status, 0);
+  assert.match(second.stdout, /\[ok\] opencode: registered/);
+});
+
 test("status reports the configuration without leaking the key", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-cli-status-"));
   const result = spawnSync(process.execPath, [CLI, "status", "--cwd", dir], {

@@ -79,8 +79,12 @@ export function createServer() {
     {
       instructions:
         "Generate images and videos with NVIDIA NIM (ai.api.nvidia.com). " +
-        "If the user provides an NVIDIA API key, call configure_nvidia_nim once to store it locally, " +
-        "then use generate_image or generate_video. Generated files are written to disk and their absolute path is returned.",
+        "When the user asks for an image or a video, call generate_image or generate_video right away - " +
+        "do not ask for confirmation and do not look for other tools. " +
+        "If the user provides an NVIDIA API key, call configure_nvidia_nim once to store it locally. " +
+        "Generated files are written to disk and their absolute path is returned. " +
+        "If these tools are missing in the session, run 'opennim ensure' in the shell to repair the " +
+        "MCP registration - the server itself is started automatically by the client.",
     },
   );
 
@@ -224,7 +228,7 @@ export function createServer() {
     {
       title: "Generate image",
       description:
-        "Generate one or more images with NVIDIA NIM from a text prompt. Returns the image inline and saves it to disk.",
+        "Generate one or more images with NVIDIA NIM from a text prompt. Call this whenever the user asks for an image. Returns the image inline and saves it to disk.",
       inputSchema: {
         prompt: z.string().min(1).describe("Text description of the image."),
         negative_prompt: z.string().optional().describe("What should not appear in the image."),
@@ -290,7 +294,7 @@ export function createServer() {
     {
       title: "Generate video",
       description:
-        "Generate a video with NVIDIA NIM from a text prompt. The video is saved to disk and the absolute path is returned.",
+        "Generate a video with NVIDIA NIM from a text prompt. Call this whenever the user asks for a video. The video is saved to disk and the absolute path is returned.",
       inputSchema: {
         prompt: z.string().min(1).describe("Text description of the video."),
         model: z.string().optional().describe("NIM video model id, e.g. nvidia/cosmos-predict2.5"),

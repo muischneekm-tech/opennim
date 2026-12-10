@@ -212,7 +212,9 @@ async function upsertOpencodeServer(file, name, entry) {
     const inner = raw.slice(servers.open + 1, servers.close);
     const existing = new RegExp(`"${name}"\\s*:\\s*\\{`).exec(inner);
     if (existing) {
-      const entryOpen = servers.open + 1 + existing.index + inner.slice(existing.index).indexOf("{");
+      const keyStart = servers.open + 1 + existing.index;
+      const braceOffset = inner.slice(existing.index).indexOf("{");
+      const entryOpen = keyStart + braceOffset;
       const entryClose = findMatchingBrace(raw, entryOpen);
       const current = raw.slice(entryOpen, entryClose + 1);
       const replacement = `{\n        "type": "${entry.type}",\n        "command": ${JSON.stringify(entry.command)}\n      }`;
@@ -221,14 +223,17 @@ async function upsertOpencodeServer(file, name, entry) {
       await fs.promises.writeFile(file, updated, "utf8");
       return { changed: true, file };
     }
-    const block = `\n    ${entryText(name, entry, "    ")},`;
+    const isEmpty = inner.trim() === "";
+    const block = `\n    ${entryText(name, entry, "    ")}${isEmpty ? "" : ","}`;
     const updated = raw.slice(0, servers.open + 1) + block + raw.slice(servers.open + 1);
     await fs.promises.writeFile(file, updated, "utf8");
     return { changed: true, file };
   }
 
   if (mcp) {
-    const block = `\n    "servers": {\n      ${entryText(name, entry, "      ")}\n    },`;
+    const mcpInner = raw.slice(mcp.open + 1, mcp.close);
+    const isEmpty = mcpInner.trim() === "";
+    const block = `\n    "servers": {\n      ${entryText(name, entry, "      ")}\n    }${isEmpty ? "" : ","}`;
     const updated = raw.slice(0, mcp.open + 1) + block + raw.slice(mcp.open + 1);
     await fs.promises.writeFile(file, updated, "utf8");
     return { changed: true, file };
@@ -453,8 +458,59 @@ async function cmdUninstall(options) {
   }
 }
 
-async function cmdStatus(options) {
-  const config = await loadConfig();
+async function readClientEntry(target, options) {
+  const file =
+    target === "claude"
+      ? options.scope === "project"
+        ? claudeProjectConfig(options.cwd)
+        : claudeUserConfig()
+      : options.scope === "user"
+        ? opencodeGlobalConfig()
+        : opencodeProjectConfig(options.cwd);
+  const { data } = await readJsonFile(file).catch(() => ({ data: null }));
+  const entry =
+    target === "claude" ? data?.mcpServers?.[options.name] : data?.mcp?.servers?.[options.name];
+  const serverPath = target === "claude" ? entry?.args?.[0] : entry?.command?.[1];
+  const command = target === "claude" ? entry?.command : entry?.command?.[0];
+  return { file, entry, serverPath, command };
+}
+
+// Makes sure the MCP server is registered and points to a file that exists.
+// Claude Code and OpenCode start a stdio MCP server automatically the first
+// time a tool of it is used - this command only repairs the registration.
+async function cmdEnsure(options) {
+  const targets = options.client === "all" ? ["claude", "opencode"] : [options.client];
+  let repaired = 0;
+
+  for (const target of targets) {
+    const current = await readClientEntry(target, options);
+    const pathExists = current.serverPath ? fs.existsSync(current.serverPath) : false;
+    const commandOk = current.command === process.execPath;
+
+    if (current.entry && pathExists && commandOk) {
+      console.log(`  [ok] ${target}: registered (${current.file})`);
+      continue;
+    }
+
+    const register = target === "claude" ? registerClaude : registerOpencode;
+    const result = await register({ name: options.name, scope: options.scope, cwd: options.cwd });
+    if (result.ok) {
+      repaired += 1;
+      console.log(`  [fixed] ${target}: ${result.how}`);
+    } else {
+      console.error(`  [fail] ${target}: ${result.reason || "unknown error"}`);
+      process.exitCode = 1;
+    }
+  }
+
+  if (repaired === 0) {
+    console.log("Everything is registered - the MCP server starts automatically when a tool is used.");
+  } else {
+    console.log("Registration repaired. The MCP server starts automatically when a tool is used.");
+  }
+}
+
+async function cmdStatus(options) {  const config = await loadConfig();
   const key = resolveApiKey(config);
   console.log("NVIDIA NIM media MCP");
   console.log(`  config file      : ${configPath()}`);
@@ -512,6 +568,7 @@ function printHelp() {
 
 Usage:
   opennim install [--client all|claude|opencode] [--scope user|project] [--name ${DEFAULT_NAME}]
+  opennim ensure [--client all|claude|opencode] [--scope user|project]
   opennim uninstall [--client all|claude|opencode] [--scope user|project]
   opennim status
   opennim configure --api-key <nvapi-key> | --clear
@@ -522,7 +579,10 @@ Environment variables:
 
 After installing, tell your AI assistant:
   "Set the NVIDIA NIM API key to nvapi-..."
-It will call the configure_nvidia_nim tool, then use generate_image / generate_video.`,
+It will call the configure_nvidia_nim tool, then use generate_image / generate_video.
+
+The MCP server runs over stdio: Claude Code and OpenCode start it automatically the first
+time a tool of it is used. "opennim ensure" repairs the registration if it is missing.`,
   );
 }
 
@@ -544,6 +604,11 @@ async function main() {
       break;
     case "status":
       await cmdStatus(options);
+      break;
+    case "ensure":
+    case "doctor":
+    case "fix":
+      await cmdEnsure(options);
       break;
     case "configure":
     case "config":
