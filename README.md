@@ -19,7 +19,7 @@ The AI can also **store your NVIDIA API key for you**: just tell the assistant
 
 ```bash
 # 1. install the package globally
-npm install -g opennim
+npm install -g @marlito11/opennim
 
 # 2. register the MCP server with Claude Code and OpenCode
 opennim install --client all --scope user
@@ -30,17 +30,17 @@ install scripts after they were approved**. If the postinstall did not run, use 
 
 ```bash
 # one command that also approves the install script (npm 11+)
-npm install -g --allow-scripts=opennim opennim
+npm install -g --allow-scripts=@marlito11/opennim @marlito11/opennim
 
 # or approve once for your user account
 npm config set allow-scripts=opennim --location=user
-npm install -g opennim
+npm install -g @marlito11/opennim
 ```
 
 No global install and no script permission needed – this runs the installer straight away:
 
 ```bash
-npx -y opennim install --client all --scope user
+npx -y @marlito11/opennim install --client all --scope user
 ```
 
 Options:
