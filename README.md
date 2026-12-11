@@ -143,6 +143,56 @@ Any other model id from your NVIDIA account works too – pass it as `model` or 
 If a value is outside the model limits it is clamped (for example `cfg_scale: 7` becomes `1` for
 FLUX.2), and unsupported fields are dropped instead of failing the request.
 
+## Self-hosted NIM
+
+`base_url` can point at a NIM container instead of the cloud API:
+
+```json
+{
+  "baseUrl": "http://localhost:8000",
+  "videoModel": "nvidia/cosmos3-nano"
+}
+```
+
+Any host that is not `api.nvidia.com` is treated as a self-hosted deployment. Requests then go to
+`POST /v1/infer`, the `model` field is added to the body automatically, and no API key is required.
+If the container is reachable only through a proxy or serves another path, set
+`image_endpoint` / `video_endpoint` to `/v1/infer`, another path, or a full URL.
+`nim_status` shows the resolved URL for both models.
+
+You can also keep the cloud API for images and route only video to a local container:
+
+```json
+{
+  "baseUrl": "https://ai.api.nvidia.com",
+  "videoEndpoint": "http://localhost:8000/v1/infer"
+}
+```
+
+## Troubleshooting
+
+### Cosmos3 returns `404 page not found`
+
+On the hosted API this means the preview route is not provisioned for your account – it is not a
+payload, key, or code problem. NVIDIA enables Cosmos3-Nano per account. Open
+[build.nvidia.com/nvidia/cosmos3-nano](https://build.nvidia.com/nvidia/cosmos3-nano), sign in,
+click **Deploy** / **Get API key** and accept the preview terms. If the route remains unavailable,
+run the Cosmos3 NIM container yourself and point `base_url` or `video_endpoint` at
+`http://localhost:8000/v1/infer`.
+
+`opennim` distinguishes the cases when it reports an error:
+
+- `404 page not found` on a cloud Cosmos route → preview access is missing
+  (the error hint includes the self-hosted alternative);
+- `404` on a self-hosted `/v1/infer` → container/model name or endpoint path is wrong;
+- connection errors (`ECONNREFUSED`, timeouts) → the container is not running or the URL/port is
+  wrong; the error includes the URL that was tried.
+
+### Other preview models
+
+A `403` means the key is valid but the model is not enabled for the account. A `401` means the key
+itself was rejected.
+
 ## Manual configuration
 
 Claude Code (`.mcp.json` in your project):

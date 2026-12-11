@@ -21,6 +21,9 @@ export class NimError extends Error {
  * `bodyStyle` decides which payload builder is used:
  *   "genai"  -> POST /v1/genai/<model>   (FLUX.2 / FLUX.3 image endpoints)
  *   "cosmos" -> POST /v1/cosmos/<model>  (Cosmos3 Nano: image + video)
+ *
+ * Self-hosted NIM deployments (any base URL that is not api.nvidia.com) are
+ * routed to the universal POST /v1/infer route instead.
  */
 export const MODELS = {
   "black-forest-labs/flux.2-klein-4b": {
@@ -143,6 +146,106 @@ export function listModels() {
     endpoint: info.endpoint,
     note: info.note,
   }));
+}
+
+/* --------------------------------------------------------------- routing --- */
+
+function parseUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True for NVIDIA's hosted API hosts. Everything else (localhost, a LAN
+ * address, a reverse proxy) is treated as a self-hosted NIM deployment.
+ */
+export function isCloudBaseUrl(baseUrl) {
+  const url = parseUrl(baseUrl);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase();
+  return host === "api.nvidia.com" || host.endsWith(".api.nvidia.com");
+}
+
+/** True for loopback/LAN addresses where a local NIM container usually runs. */
+export function isLocalBaseUrl(baseUrl) {
+  const url = parseUrl(baseUrl);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host === "host.docker.internal" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  );
+}
+
+/**
+ * True when a URL/path points at the universal NIM inference route.
+ * Self-hosted NIM containers serve POST /v1/infer instead of the cloud
+ * model paths such as /v1/cosmos/<model> or /v1/genai/<model>.
+ */
+export function isInferEndpoint(value) {
+  if (!value) return false;
+  let pathname;
+  try {
+    pathname = new URL(String(value), "http://localhost").pathname;
+  } catch {
+    return false;
+  }
+  return /^\/(v1\/)?infer\/?$/i.test(pathname);
+}
+
+/**
+ * Resolves the URL for one generation request.
+ *
+ * - explicit endpoint (full URL or path) always wins;
+ * - NVIDIA cloud hosts use the model registry path
+ *   (/v1/genai/<model> or /v1/cosmos/<model>);
+ * - any other host is treated as a self-hosted NIM and uses /v1/infer.
+ *
+ * Returns { url, infer, selfHosted } so the caller can add the "model"
+ * field for /v1/infer and produce accurate error hints.
+ */
+export function resolveEndpoint(model, { endpoint = null, baseUrl = "https://ai.api.nvidia.com" } = {}) {
+  const base = String(baseUrl || "https://ai.api.nvidia.com").replace(/\/+$/, "");
+  const selfHosted = !isCloudBaseUrl(base);
+
+  if (endpoint) {
+    const value = String(endpoint).trim();
+    if (/^https?:\/\//i.test(value)) {
+      return { url: value, infer: isInferEndpoint(value), selfHosted: !isCloudBaseUrl(value) };
+    }
+    return {
+      url: `${base}/${value.replace(/^\/+/, "")}`,
+      infer: isInferEndpoint(value),
+      selfHosted,
+    };
+  }
+
+  if (isInferEndpoint(base)) {
+    return { url: base, infer: true, selfHosted };
+  }
+
+  if (selfHosted) {
+    return { url: `${base}/v1/infer`, infer: true, selfHosted: true };
+  }
+
+  const info = modelInfo(model);
+  return {
+    url: info?.endpoint
+      ? `${base}${info.endpoint}`
+      : `${base}/v1/genai/${String(model).replace(/^\/+/, "")}`,
+    infer: false,
+    selfHosted: false,
+  };
 }
 
 const BASE64_KEYS = new Set([
@@ -497,21 +600,51 @@ export function readImageAsDataUri(imagePath) {
 
 /* --------------------------------------------------------------- client --- */
 
-function httpHint(status, body) {
+function hostOf(url) {
+  const parsed = parseUrl(url);
+  return parsed ? parsed.host : url;
+}
+
+function httpHint(status, body, { url = "", model = "" } = {}) {
+  const selfHosted = url ? !isCloudBaseUrl(url) : false;
+  const target = model ? `"${model}"` : "this model";
+
   if (status === 401) {
     return "The API key was rejected. Store a valid key with the configure_nvidia_nim tool.";
   }
   if (status === 403) {
-    return "Access to this model is not enabled for your account. Open build.nvidia.com and enable the model.";
+    return `Access to ${target} is not enabled for your account or the API key is not valid for it. Open the model page on build.nvidia.com and click 'Get API key'.`;
   }
   if (status === 404) {
+    if (selfHosted) {
+      return (
+        `The self-hosted NIM at ${url} returned 404. Self-hosted NIM containers serve ` +
+        "POST /v1/infer - set base_url to the container root (e.g. http://localhost:8000) " +
+        "or set image_endpoint/video_endpoint to /v1/infer. Also check that the uploaded " +
+        "model name matches the model the container serves."
+      );
+    }
     if (/not found for account/i.test(body)) {
-      return "This model is not enabled for your NVIDIA account. Open the model page on build.nvidia.com and click 'Get API key'.";
+      return `This model is not enabled for your NVIDIA account. Open the model page on build.nvidia.com and click 'Get API key'.`;
+    }
+    if (/page not found/i.test(body) && /\/v1\/cosmos\//i.test(url)) {
+      return (
+        "The hosted Cosmos3-Nano preview API is not provisioned for this NVIDIA account, " +
+        "so the route does not exist yet (this is why the request returns 'page not found' " +
+        "even with a valid key). Open https://build.nvidia.com/nvidia/cosmos3-nano, " +
+        "click 'Deploy' / 'Get API key' and accept the preview terms. Alternatively run the " +
+        "Cosmos3 NIM container locally and set base_url or video_endpoint to " +
+        "http://localhost:8000/v1/infer."
+      );
     }
     if (/page not found/i.test(body)) {
-      return "The endpoint does not exist. Some preview models (for example nvidia/cosmos3-nano) must first be enabled for your account on build.nvidia.com - open the model page and click 'Get API key'.";
+      return (
+        `The endpoint ${url} does not exist on ${hostOf(url)}. Check the model id and ` +
+        "endpoint - some models were retired (HTTP 410), and preview models must be enabled " +
+        "on build.nvidia.com first. For a self-hosted NIM use /v1/infer."
+      );
     }
-    return "The endpoint does not exist. Check the model id - some models were retired (HTTP 410).";
+    return `The endpoint ${url} returned 404 for ${target}. Check the model id - some models were retired (HTTP 410) - or enable the model on build.nvidia.com.`;
   }
   if (status === 410) {
     return "This model reached end of life and was removed. Use 'black-forest-labs/flux.2-klein-4b' or 'black-forest-labs/flux-3-image-klein' instead.";
@@ -534,8 +667,10 @@ export class NimClient {
     pollIntervalMs = 5000,
     onProgress = null,
   } = {}) {
-    if (!apiKey) throw new Error("NVIDIA API key is missing");
     this.baseUrl = String(baseUrl).replace(/\/+$/, "");
+    this.selfHosted = !isCloudBaseUrl(this.baseUrl);
+    // A self-hosted NIM can run without authentication. The cloud API needs a key.
+    if (!apiKey && !this.selfHosted) throw new Error("NVIDIA API key is missing");
     this.apiKey = apiKey;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
@@ -544,12 +679,12 @@ export class NimClient {
   }
 
   headers(extra = {}) {
-    return {
-      Authorization: `Bearer ${this.apiKey}`,
+    const headers = {
       "Content-Type": "application/json",
       Accept: "application/json, image/*, video/*",
-      ...extra,
     };
+    if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
+    return { ...headers, ...extra };
   }
 
   async #send(url, init) {
@@ -557,6 +692,28 @@ export class NimClient {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       return await this.fetchImpl(url, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (error instanceof NimError) throw error;
+      if (error?.name === "AbortError") {
+        throw new NimError(
+          `Request to ${url} timed out after ${Math.round(this.timeoutMs / 1000)} seconds.`,
+          {
+            hint: "Increase the request timeout, or check that the NIM endpoint is reachable.",
+          },
+        );
+      }
+      const code =
+        error?.cause?.code || error?.code || error?.cause?.errors?.[0]?.code || "";
+      const reason = [code, error?.message].filter(Boolean).join(" - ");
+      const local = isLocalBaseUrl(url);
+      throw new NimError(
+        `Could not reach the NIM endpoint ${url}${reason ? `: ${reason}` : ""}`,
+        {
+          hint: local
+            ? "No NIM server answered. Start the self-hosted NIM container and check that its port is published (for example http://localhost:8000), or set base_url back to https://ai.api.nvidia.com."
+            : "Check your internet connection and the configured base_url. For a self-hosted NIM, set base_url to the container URL (for example http://localhost:8000).",
+        },
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -582,13 +739,13 @@ export class NimClient {
 
   async #download(url) {
     const headers = {};
-    if (url.startsWith(this.baseUrl)) headers.Authorization = `Bearer ${this.apiKey}`;
+    if (this.apiKey && url.startsWith(this.baseUrl)) headers.Authorization = `Bearer ${this.apiKey}`;
     const response = await this.#send(url, { method: "GET", headers });
     if (!response.ok) {
       throw new NimError(`Could not download generated media (HTTP ${response.status})`, {
         status: response.status,
         details: (await response.text()).slice(0, 1000),
-        hint: httpHint(response.status, ""),
+        hint: httpHint(response.status, "", { url }),
       });
     }
     const contentType = (response.headers.get("content-type") || "").split(";")[0].trim();
@@ -685,7 +842,7 @@ export class NimClient {
         throw new NimError(`Polling failed (HTTP ${response.status})`, {
           status: response.status,
           details,
-          hint: httpHint(response.status, details),
+          hint: httpHint(response.status, details, { url }),
         });
       }
       const read = await this.#readResponse(response);
@@ -696,30 +853,28 @@ export class NimClient {
   }
 
   async post(model, body, { endpoint, onProgress } = {}) {
-    const info = modelInfo(model);
-    const target = endpoint
-      ? endpoint.startsWith("http")
-        ? endpoint
-        : `${this.baseUrl}/${endpoint.replace(/^\/+/, "")}`
-      : info?.endpoint
-        ? `${this.baseUrl}${info.endpoint}`
-        : `${this.baseUrl}/v1/genai/${String(model).replace(/^\/+/, "")}`;
+    const target = resolveEndpoint(model, { endpoint, baseUrl: this.baseUrl });
+    // Self-hosted NIM /v1/infer routes select the served model via "model".
+    const payload = target.infer ? { ...body, model: body.model ?? model } : body;
 
     if (onProgress) this.onProgress = onProgress;
 
-    const response = await this.#send(target, {
+    const response = await this.#send(target.url, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
       const details = (await response.text()).slice(0, 2000);
-      throw new NimError(`NVIDIA NIM request failed with HTTP ${response.status}`, {
-        status: response.status,
-        details,
-        hint: httpHint(response.status, details),
-      });
+      throw new NimError(
+        `NVIDIA NIM request failed with HTTP ${response.status} (POST ${target.url})`,
+        {
+          status: response.status,
+          details,
+          hint: httpHint(response.status, details, { url: target.url, model }),
+        },
+      );
     }
 
     const read = await this.#readResponse(response);

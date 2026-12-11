@@ -14,6 +14,7 @@ import {
   resolveApiKey,
   saveConfig,
 } from "./config.js";
+import { isCloudBaseUrl, resolveEndpoint } from "./nim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(HERE, "server.js");
@@ -682,9 +683,19 @@ async function cmdStatus(options) {
       key ? `${maskKey(key)} (${config.apiKey ? "config file" : "environment"})` : "not set"
     }`,
   );
-  console.log(`  base url         : ${config.baseUrl}`);
+  console.log(`  base url         : ${config.baseUrl}${isCloudBaseUrl(config.baseUrl) ? "" : " (self-hosted)"}`);
   console.log(`  image model      : ${config.imageModel}`);
+  console.log(
+    `  image endpoint   : POST ${
+      resolveEndpoint(config.imageModel, { endpoint: config.imageEndpoint, baseUrl: config.baseUrl }).url
+    }`,
+  );
   console.log(`  video model      : ${config.videoModel}`);
+  console.log(
+    `  video endpoint   : POST ${
+      resolveEndpoint(config.videoModel, { endpoint: config.videoEndpoint, baseUrl: config.baseUrl }).url
+    }`,
+  );
   console.log(`  output directory : ${defaultOutputDir(config)}`);
 
   const claudeFile =

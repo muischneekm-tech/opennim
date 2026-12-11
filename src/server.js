@@ -18,14 +18,16 @@ import {
 import {
   NimClient,
   NimError,
+  isCloudBaseUrl,
   listModels,
   modelInfo,
+  resolveEndpoint,
   resolveOutputPath,
   suggestFileName,
 } from "./nim.js";
 
 const SERVER_NAME = "opennim";
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.2.0";
 
 function log(message) {
   // stderr only - stdout carries the JSON-RPC stream.
@@ -64,12 +66,12 @@ function progressReporter(extra) {
 
 async function clientFor(config, onProgress) {
   const apiKey = resolveApiKey(config);
-  if (!apiKey) {
+  if (!apiKey && isCloudBaseUrl(config.baseUrl)) {
     throw new Error(
-      "No NVIDIA API key configured. Use the configure_nvidia_nim tool with the API key the user gave you, or set the NVIDIA_API_KEY environment variable.",
+      "No NVIDIA API key configured. Use the configure_nvidia_nim tool with the API key the user gave you, or set the NVIDIA_API_KEY environment variable. A self-hosted NIM (base_url not on api.nvidia.com) does not need a key.",
     );
   }
-  return new NimClient({ baseUrl: config.baseUrl, apiKey, onProgress });
+  return new NimClient({ baseUrl: config.baseUrl, apiKey: apiKey || undefined, onProgress });
 }
 
 /**
@@ -160,11 +162,15 @@ export function createServer() {
         image_endpoint: z
           .string()
           .optional()
-          .describe("Override the image endpoint path, e.g. /v1/genai/my-model."),
+          .describe(
+            "Override the image endpoint path, e.g. /v1/genai/my-model. A full URL is allowed; /v1/infer targets a self-hosted NIM.",
+          ),
         video_endpoint: z
           .string()
           .optional()
-          .describe("Override the video endpoint path, e.g. /v1/cosmos/my-model."),
+          .describe(
+            "Override the video endpoint path, e.g. /v1/cosmos/my-model. A full URL is allowed; use /v1/infer for a self-hosted Cosmos NIM.",
+          ),
         output_dir: z.string().optional().describe("Folder where generated media is saved."),
         image_defaults: z
           .object({
@@ -257,12 +263,22 @@ export function createServer() {
       const config = await loadConfig();
       const key = resolveApiKey(config);
       const source = config.apiKey ? "config file" : process.env.NVIDIA_API_KEY ? "NVIDIA_API_KEY env" : "not set";
+      const imageEndpoint = resolveEndpoint(config.imageModel, {
+        endpoint: config.imageEndpoint,
+        baseUrl: config.baseUrl,
+      });
+      const videoEndpoint = resolveEndpoint(config.videoModel, {
+        endpoint: config.videoEndpoint,
+        baseUrl: config.baseUrl,
+      });
       const text = [
         `Configured: ${key ? "yes" : "no"} (source: ${source})`,
         `API key: ${maskKey(key) || "not set"}`,
         `Base URL: ${config.baseUrl}`,
         `Image model: ${config.imageModel}`,
+        `Image endpoint: POST ${imageEndpoint.url}`,
         `Video model: ${config.videoModel}`,
+        `Video endpoint: POST ${videoEndpoint.url}`,
         `Output directory: ${defaultOutputDir(config)}`,
       ].join("\n");
       return { content: [{ type: "text", text }] };

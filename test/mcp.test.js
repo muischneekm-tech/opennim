@@ -26,28 +26,34 @@ async function withServer(run, options = {}) {
 }
 
 test("the MCP server exposes the NIM tools over stdio", async () => {
-  await withServer(async (client) => {
-    const { tools } = await client.listTools();
-    const names = tools.map((tool) => tool.name);
-    assert.deepEqual(
-      names.sort(),
-      ["configure_nvidia_nim", "generate_image", "generate_video", "list_nim_models", "nim_status"],
-    );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-mcp-tools-"));
+  await withServer(
+    async (client) => {
+      const { tools } = await client.listTools();
+      const names = tools.map((tool) => tool.name);
+      assert.deepEqual(
+        names.sort(),
+        ["configure_nvidia_nim", "generate_image", "generate_video", "list_nim_models", "nim_status"],
+      );
 
-    const image = tools.find((tool) => tool.name === "generate_image");
-    assert.ok(image.inputSchema.properties.prompt, "generate_image needs a prompt argument");
-    assert.ok(image.inputSchema.properties.model, "generate_image needs a model argument");
-    assert.ok(image.inputSchema.properties.output_path, "generate_image needs an output_path argument");
-    assert.ok(image.inputSchema.properties.filename, "generate_image needs a filename argument");
+      const image = tools.find((tool) => tool.name === "generate_image");
+      assert.ok(image.inputSchema.properties.prompt, "generate_image needs a prompt argument");
+      assert.ok(image.inputSchema.properties.model, "generate_image needs a model argument");
+      assert.ok(image.inputSchema.properties.output_path, "generate_image needs an output_path argument");
+      assert.ok(image.inputSchema.properties.filename, "generate_image needs a filename argument");
 
-    const video = tools.find((tool) => tool.name === "generate_video");
-    assert.ok(video.inputSchema.properties.image_path, "generate_video needs an image_path argument");
-    assert.ok(video.inputSchema.properties.output_path, "generate_video needs an output_path argument");
+      const video = tools.find((tool) => tool.name === "generate_video");
+      assert.ok(video.inputSchema.properties.image_path, "generate_video needs an image_path argument");
+      assert.ok(video.inputSchema.properties.output_path, "generate_video needs an output_path argument");
 
-    const status = await client.callTool({ name: "nim_status", arguments: {} });
-    assert.equal(status.isError, undefined);
-    assert.match(status.content[0].text, /Base URL/);
-  });
+      const status = await client.callTool({ name: "nim_status", arguments: {} });
+      assert.equal(status.isError, undefined);
+      assert.match(status.content[0].text, /Base URL/);
+      assert.match(status.content[0].text, /Image endpoint: POST https:\/\/ai\.api\.nvidia\.com\/v1\/genai\//);
+      assert.match(status.content[0].text, /Video endpoint: POST https:\/\/ai\.api\.nvidia\.com\/v1\/cosmos\//);
+    },
+    { env: { ...process.env, NIM_MEDIA_CONFIG_DIR: path.join(dir, "config") } },
+  );
 });
 
 test("the MCP server never writes to stdout except JSON-RPC", async () => {

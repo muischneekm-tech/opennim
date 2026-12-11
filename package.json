@@ -1,6 +1,6 @@
 {
   "name": "opennim",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Global npm installer for an MCP server that gives Claude Code and OpenCode image + video generation through NVIDIA NIM (ai.api.nvidia.com).",
   "type": "module",
   "main": "src/server.js",
