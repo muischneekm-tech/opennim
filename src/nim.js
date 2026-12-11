@@ -1,17 +1,155 @@
+import fs from "node:fs";
 import path from "node:path";
 
 export class NimError extends Error {
-  constructor(message, { status, details } = {}) {
+  constructor(message, { status, details, hint } = {}) {
     super(message);
     this.name = "NimError";
     this.status = status;
     this.details = details;
+    this.hint = hint;
   }
+}
+
+/**
+ * Model registry.
+ *
+ * Every entry was verified against https://ai.api.nvidia.com (December 2026):
+ * the endpoint path, the accepted request fields and the response shape are
+ * taken from the official OpenAPI specs on build.nvidia.com.
+ *
+ * `bodyStyle` decides which payload builder is used:
+ *   "genai"  -> POST /v1/genai/<model>   (FLUX.2 / FLUX.3 image endpoints)
+ *   "cosmos" -> POST /v1/cosmos/<model>  (Cosmos3 Nano: image + video)
+ */
+export const MODELS = {
+  "black-forest-labs/flux.2-klein-4b": {
+    kind: "image",
+    endpoint: "/v1/genai/black-forest-labs/flux.2-klein-4b",
+    bodyStyle: "genai",
+    // The preview API rejects unknown fields (additionalProperties: false).
+    allowed: new Set([
+      "prompt",
+      "width",
+      "height",
+      "steps",
+      "cfg_scale",
+      "samples",
+      "image",
+    ]),
+    defaults: { width: 1024, height: 1024, steps: 4, cfg_scale: 1 },
+    constraints: {
+      width: { values: [768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344], numeric: true },
+      height: { values: [768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344], numeric: true },
+      steps: { min: 1, max: 4 },
+      // The preview endpoint rejects anything above 1 with HTTP 422.
+      cfg_scale: { min: 1, max: 1 },
+      samples: { min: 1, max: 1 },
+    },
+    note: "FLUX.2 [klein] 4B - fastest FLUX.2 image model (text-to-image and editing).",
+  },
+  "black-forest-labs/flux-3-image-klein": {
+    kind: "image",
+    endpoint: "/v1/genai/black-forest-labs/flux-3-image-klein",
+    bodyStyle: "genai",
+    allowed: new Set([
+      "prompt",
+      "width",
+      "height",
+      "steps",
+      "cfg_scale",
+      "samples",
+      "image",
+    ]),
+    defaults: { width: 1024, height: 1024, steps: 50, cfg_scale: 4 },
+    constraints: {
+      width: { min: 512, max: 1568, multipleOf: 16 },
+      height: { min: 512, max: 1568, multipleOf: 16 },
+      steps: { min: 1, max: 50 },
+      cfg_scale: { min: 1, max: 20 },
+      samples: { min: 1, max: 1 },
+    },
+    note: "FLUX.3 [klein] Image - newest FLUX image model on build.nvidia.com.",
+  },
+  "nvidia/cosmos3-nano": {
+    kind: "both",
+    endpoint: "/v1/cosmos/nvidia/cosmos3-nano",
+    bodyStyle: "cosmos",
+    allowed: new Set([
+      "model_mode",
+      "prompt",
+      "negative_prompt",
+      "resolution",
+      "num_frames",
+      "num_inference_steps",
+      "fps",
+      "guidance_scale",
+      "flow_shift",
+      "input_reference",
+    ]),
+    defaults: { resolution: "720", num_frames: 189, fps: 24, num_inference_steps: 35 },
+    constraints: {
+      resolution: {
+        values: [
+          "256",
+          "256_16_9",
+          "256_1_1",
+          "256_9_16",
+          "256_4_3",
+          "256_3_4",
+          "480",
+          "480_16_9",
+          "480_1_1",
+          "480_9_16",
+          "480_4_3",
+          "480_3_4",
+          "720",
+          "720_16_9",
+          "720_1_1",
+          "720_9_16",
+          "720_4_3",
+          "720_3_4",
+        ],
+      },
+      num_frames: { min: 25, max: 397 },
+      fps: { min: 1, max: 60 },
+      num_inference_steps: { min: 1, max: 100 },
+      guidance_scale: { min: 1, max: 7 },
+    },
+    note: "NVIDIA Cosmos3 Nano - text/image to video (VP9 MP4) and text to image (JPEG).",
+  },
+};
+
+export const DEFAULT_IMAGE_MODEL = "black-forest-labs/flux.2-klein-4b";
+export const DEFAULT_VIDEO_MODEL = "nvidia/cosmos3-nano";
+
+/** Model ids that exist in old config files but were removed from the API. */
+export const RETIRED_MODELS = new Set([
+  "black-forest-labs/flux.1-dev",
+  "black-forest-labs/flux.1-schnell",
+  "stabilityai/stable-diffusion-3-medium",
+  "nvidia/cosmos-predict2.5",
+  "nvidia/cosmos-predict1-7b-text2world",
+]);
+
+export function modelInfo(model) {
+  return MODELS[model] || null;
+}
+
+export function listModels() {
+  return Object.entries(MODELS).map(([id, info]) => ({
+    id,
+    kind: info.kind,
+    endpoint: info.endpoint,
+    note: info.note,
+  }));
 }
 
 const BASE64_KEYS = new Set([
   "base64",
   "b64_json",
+  "b64_image",
+  "b64_video",
   "image_base64",
   "video_base64",
   "image",
@@ -107,37 +245,260 @@ export function collectMediaCandidates(payload) {
   return found;
 }
 
-export function buildImageBody(params, defaults = {}) {
+/**
+ * Returns the first finishReason that is not SUCCESS (e.g. CONTENT_FILTERED).
+ * FLUX returns HTTP 200 with a placeholder JPEG in that case, so the caller
+ * has to inspect the body to know that the result was filtered.
+ */
+export function finishReasonFor(payload) {
+  const artifacts = payload?.artifacts;
+  if (!Array.isArray(artifacts)) return null;
+  for (const artifact of artifacts) {
+    const finish = artifact?.finishReason;
+    if (finish && String(finish).toUpperCase() !== "SUCCESS") return String(finish);
+  }
+  return null;
+}
+
+export function contentFilterWarning(reason) {
+  if (reason === "CONTENT_FILTERED") {
+    return (
+      "NVIDIA's safety filter flagged this request (CONTENT_FILTERED). " +
+      "The returned file is NVIDIA's placeholder, not a generated result. " +
+      "Rephrase the prompt and try again."
+    );
+  }
+  return `NVIDIA reported finishReason=${reason}; the returned file may be a placeholder.`;
+}
+
+/* ----------------------------------------------------------- constraints --- */
+
+/**
+ * Validates one field against the model constraints. Returns
+ * { ok: true, value } or { ok: false, reason }.
+ */
+export function checkConstraint(constraint, value) {
+  if (!constraint) return { ok: true, value };
+  if (Array.isArray(constraint.values) && !constraint.values.includes(value)) {
+    return {
+      ok: false,
+      reason: `must be one of: ${constraint.values.join(", ")}`,
+    };
+  }
+  if (constraint.min !== undefined && value < constraint.min) {
+    return { ok: false, reason: `must be >= ${constraint.min}` };
+  }
+  if (constraint.max !== undefined && value > constraint.max) {
+    return { ok: false, reason: `must be <= ${constraint.max}` };
+  }
+  if (constraint.multipleOf && value % constraint.multipleOf !== 0) {
+    return { ok: false, reason: `must be a multiple of ${constraint.multipleOf}` };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Drops fields the model does not accept and reports the dropped ones.
+ * The NVIDIA preview API rejects unknown fields with HTTP 422, so this is
+ * what keeps a request from failing because of an unsupported option.
+ *
+ * Values that violate the model constraints are clamped to the closest
+ * allowed value - a request that is slightly off should still produce an
+ * image instead of an error.
+ */
+export function applyModelSchema(body, info) {
+  const dropped = [];
+  const clamped = [];
+  const out = {};
+
+  for (const [key, value] of Object.entries(body)) {
+    if (value === undefined || value === null) continue;
+
+    if (info?.allowed && !info.allowed.has(key)) {
+      dropped.push(key);
+      continue;
+    }
+
+    const constraint = info?.constraints?.[key];
+    const check = checkConstraint(constraint, value);
+    if (!check.ok) {
+      const fixed = closestAllowedValue(constraint, value);
+      if (fixed === undefined) {
+        throw new NimError(
+          `Invalid value for "${key}": ${check.reason}.`,
+          {
+            details: `Model ${info?.id || ""} accepts: ${JSON.stringify(info?.constraints?.[key] || {})}`,
+          },
+        );
+      }
+      clamped.push(`${key}: ${value} -> ${fixed}`);
+      out[key] = fixed;
+      continue;
+    }
+    out[key] = value;
+  }
+
+  return { body: out, dropped, clamped };
+}
+
+/**
+ * Finds the allowed value that is closest to the requested one.
+ * Returns undefined when the value cannot be repaired automatically - for
+ * enum-like fields (resolution, mode) guessing would be wrong.
+ */
+export function closestAllowedValue(constraint, value) {
+  if (!constraint) return undefined;
+  if (Array.isArray(constraint.values) && constraint.values.length) {
+    const numeric = constraint.values
+      .filter((entry) => typeof entry === "number")
+      .map((entry) => ({ entry, distance: Math.abs(entry - value) }))
+      .sort((a, b) => a.distance - b.distance);
+    if (numeric.length && (constraint.numeric || typeof value === "number")) return numeric[0].entry;
+    // A string enum cannot be guessed - the caller reports the problem.
+    return undefined;
+  }
+  if (constraint.min !== undefined && constraint.max !== undefined) {
+    return Math.min(Math.max(value, constraint.min), constraint.max);
+  }
+  if (constraint.min !== undefined) return constraint.min;
+  if (constraint.max !== undefined) return constraint.max;
+  return undefined;
+}
+
+/* ------------------------------------------------------------- payloads --- */
+
+/**
+ * Body for the /v1/genai/ endpoints (FLUX.2 / FLUX.3).
+ * Only the fields the model accepts are sent; "mode" is not part of the
+ * current schemas and "n" is called "samples".
+ */
+export function buildImageBody(params, defaults = {}, info = null) {
   const body = {
     prompt: params.prompt,
-    mode: params.mode ?? defaults.mode ?? "text-to-image",
-    n: params.count ?? defaults.n ?? 1,
-    width: params.width ?? defaults.width ?? 1024,
-    height: params.height ?? defaults.height ?? 1024,
-    cfg_scale: params.cfg_scale ?? defaults.cfg_scale ?? 7,
-    steps: params.steps ?? defaults.steps ?? 30,
   };
-  if (params.negative_prompt) body.negative_prompt = params.negative_prompt;
-  if (params.seed !== undefined && params.seed !== null) body.seed = params.seed;
-  if (params.extra_body && typeof params.extra_body === "object") Object.assign(body, params.extra_body);
+
+  const pick = (key, fallback) => {
+    const value = params[key] ?? defaults[key] ?? fallback;
+    return value;
+  };
+
+  body.width = pick("width", info?.defaults?.width ?? 1024);
+  body.height = pick("height", info?.defaults?.height ?? 1024);
+  body.steps = pick("steps", info?.defaults?.steps ?? 30);
+  // Config defaults win over the model defaults, but the model default is a
+  // better fallback than a hardcoded 4 (FLUX.2 only accepts cfg_scale=1).
+  body.cfg_scale = params.cfg_scale ?? defaults.cfg_scale ?? info?.defaults?.cfg_scale ?? 4;
+
+  if (params.count !== undefined && params.count !== null) {
+    body.samples = params.count;
+  } else if (defaults.samples !== undefined) {
+    body.samples = defaults.samples;
+  }
+
+  if (params.image_path) {
+    body.image = readImageAsDataUri(params.image_path);
+  }
+
+  if (params.extra_body && typeof params.extra_body === "object") {
+    Object.assign(body, params.extra_body);
+  }
+
   return body;
 }
 
-export function buildVideoBody(params, defaults = {}) {
+/**
+ * Body for the /v1/cosmos/ endpoint (Cosmos3 Nano).
+ * The API is a discriminated union on "model_mode".
+ */
+export function buildVideoBody(params, defaults = {}, info = null) {
+  const imageReference = params.image_path
+    ? readImageAsDataUri(params.image_path)
+    : params.input_reference || null;
+
+  const mode = imageReference ? "image2video" : "text2video";
+
   const body = {
+    model_mode: mode,
     prompt: params.prompt,
-    num_frames: params.num_frames ?? defaults.num_frames ?? 121,
-    fps: params.fps ?? defaults.fps ?? 16,
   };
-  const mode = params.mode ?? defaults.mode ?? null;
-  if (mode) body.mode = mode;
-  const resolution = params.resolution ?? defaults.resolution ?? null;
-  if (resolution) body.resolution = resolution;
-  if (params.width !== undefined && params.width !== null) body.width = params.width;
-  if (params.height !== undefined && params.height !== null) body.height = params.height;
-  if (params.seed !== undefined && params.seed !== null) body.seed = params.seed;
-  if (params.extra_body && typeof params.extra_body === "object") Object.assign(body, params.extra_body);
+
+  if (mode === "image2video") {
+    body.input_reference = imageReference;
+  }
+
+  const pick = (key, fallback) => params[key] ?? defaults[key] ?? fallback;
+
+  body.resolution = pick("resolution", info?.defaults?.resolution ?? "720");
+  body.num_frames = pick("num_frames", info?.defaults?.num_frames ?? 189);
+  body.fps = pick("fps", info?.defaults?.fps ?? 24);
+  body.num_inference_steps = pick("num_inference_steps", info?.defaults?.num_inference_steps ?? 35);
+
+  if (params.negative_prompt) body.negative_prompt = params.negative_prompt;
+  if (params.guidance_scale !== undefined && params.guidance_scale !== null) {
+    body.guidance_scale = params.guidance_scale;
+  }
+  if (params.flow_shift !== undefined && params.flow_shift !== null) {
+    body.flow_shift = params.flow_shift;
+  }
+
+  if (params.extra_body && typeof params.extra_body === "object") {
+    Object.assign(body, params.extra_body);
+  }
+
   return body;
+}
+
+/**
+ * Reads a local image file and returns it as a base64 data URI.
+ */
+export function readImageAsDataUri(imagePath) {
+  const resolved = path.resolve(imagePath);
+  let data;
+  try {
+    data = fs.readFileSync(resolved);
+  } catch (error) {
+    throw new NimError(`Could not read the image file "${resolved}": ${error.message}`);
+  }
+  if (!data.length) {
+    throw new NimError(`The image file "${resolved}" is empty.`);
+  }
+  const mime = detectMediaType(data);
+  if (!mime || !mime.startsWith("image/")) {
+    throw new NimError(
+      `"${resolved}" is not a supported image file (PNG, JPEG, GIF or WebP are supported).`,
+    );
+  }
+  return `data:${mime};base64,${data.toString("base64")}`;
+}
+
+/* --------------------------------------------------------------- client --- */
+
+function httpHint(status, body) {
+  if (status === 401) {
+    return "The API key was rejected. Store a valid key with the configure_nvidia_nim tool.";
+  }
+  if (status === 403) {
+    return "Access to this model is not enabled for your account. Open build.nvidia.com and enable the model.";
+  }
+  if (status === 404) {
+    if (/not found for account/i.test(body)) {
+      return "This model is not enabled for your NVIDIA account. Open the model page on build.nvidia.com and click 'Get API key'.";
+    }
+    if (/page not found/i.test(body)) {
+      return "The endpoint does not exist. Some preview models (for example nvidia/cosmos3-nano) must first be enabled for your account on build.nvidia.com - open the model page and click 'Get API key'.";
+    }
+    return "The endpoint does not exist. Check the model id - some models were retired (HTTP 410).";
+  }
+  if (status === 410) {
+    return "This model reached end of life and was removed. Use 'black-forest-labs/flux.2-klein-4b' or 'black-forest-labs/flux-3-image-klein' instead.";
+  }
+  if (status === 422) {
+    return "The request body was rejected. Remove the unsupported options (extra_body) or use a model that supports them.";
+  }
+  if (status === 429) {
+    return "Rate limit reached. Wait a moment and try again.";
+  }
+  return null;
 }
 
 export class NimClient {
@@ -147,6 +508,7 @@ export class NimClient {
     fetchImpl = globalThis.fetch,
     timeoutMs = 10 * 60 * 1000,
     pollIntervalMs = 5000,
+    onProgress = null,
   } = {}) {
     if (!apiKey) throw new Error("NVIDIA API key is missing");
     this.baseUrl = String(baseUrl).replace(/\/+$/, "");
@@ -154,6 +516,7 @@ export class NimClient {
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.pollIntervalMs = pollIntervalMs;
+    this.onProgress = onProgress;
   }
 
   headers(extra = {}) {
@@ -198,9 +561,10 @@ export class NimClient {
     if (url.startsWith(this.baseUrl)) headers.Authorization = `Bearer ${this.apiKey}`;
     const response = await this.#send(url, { method: "GET", headers });
     if (!response.ok) {
-      throw new NimError(`Could not download generated media (${response.status})`, {
+      throw new NimError(`Could not download generated media (HTTP ${response.status})`, {
         status: response.status,
         details: (await response.text()).slice(0, 1000),
+        hint: httpHint(response.status, ""),
       });
     }
     const contentType = (response.headers.get("content-type") || "").split(";")[0].trim();
@@ -252,10 +616,21 @@ export class NimClient {
     return null;
   }
 
+  async #report(progress, total, message) {
+    if (typeof this.onProgress !== "function") return;
+    try {
+      await this.onProgress({ progress, total, message });
+    } catch {
+      // Progress reporting must never break the generation.
+    }
+  }
+
   async #poll(url, initialJson) {
     const deadline = Date.now() + this.timeoutMs;
+    const started = Date.now();
     let current = initialJson;
     let attempts = 0;
+
     while (Date.now() < deadline && attempts < 1200) {
       attempts += 1;
       const candidates = collectMediaCandidates(current);
@@ -276,12 +651,17 @@ export class NimClient {
         });
       }
 
+      const elapsed = Math.round((Date.now() - started) / 1000);
+      await this.#report(attempts, undefined, `Waiting for the NVIDIA NIM job (${elapsed}s elapsed)...`);
+
       await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
       const response = await this.#send(url, { method: "GET", headers: this.headers() });
       if (!response.ok) {
-        throw new NimError(`Polling failed (${response.status})`, {
+        const details = (await response.text()).slice(0, 1000);
+        throw new NimError(`Polling failed (HTTP ${response.status})`, {
           status: response.status,
-          details: (await response.text()).slice(0, 1000),
+          details,
+          hint: httpHint(response.status, details),
         });
       }
       const read = await this.#readResponse(response);
@@ -291,12 +671,17 @@ export class NimClient {
     throw new NimError("Timed out while waiting for the NVIDIA NIM job to finish");
   }
 
-  async post(model, body, { endpoint } = {}) {
+  async post(model, body, { endpoint, onProgress } = {}) {
+    const info = modelInfo(model);
     const target = endpoint
       ? endpoint.startsWith("http")
         ? endpoint
         : `${this.baseUrl}/${endpoint.replace(/^\/+/, "")}`
-      : `${this.baseUrl}/v1/genai/${String(model).replace(/^\/+/, "")}`;
+      : info?.endpoint
+        ? `${this.baseUrl}${info.endpoint}`
+        : `${this.baseUrl}/v1/genai/${String(model).replace(/^\/+/, "")}`;
+
+    if (onProgress) this.onProgress = onProgress;
 
     const response = await this.#send(target, {
       method: "POST",
@@ -309,11 +694,15 @@ export class NimClient {
       throw new NimError(`NVIDIA NIM request failed with HTTP ${response.status}`, {
         status: response.status,
         details,
+        hint: httpHint(response.status, details),
       });
     }
 
     const read = await this.#readResponse(response);
     if (read.media.length) return { media: read.media, json: read.json };
+
+    const finishReason = finishReasonFor(read.json);
+    const warning = finishReason ? contentFilterWarning(finishReason) : null;
 
     const status = String(read.json?.status || read.json?.state || "").toLowerCase();
     const pending = ["pending", "queued", "running", "in_progress", "processing"].includes(status);
@@ -323,13 +712,24 @@ export class NimClient {
     const candidates = collectMediaCandidates(read.json);
     if (candidates.length) {
       const media = await this.#resolveCandidates(candidates);
-      if (media.length) return { media, json: read.json };
+      // CONTENT_FILTERED still carries NVIDIA's placeholder JPEG. Return it so
+      // the caller can show it, but attach the warning instead of failing.
+      if (media.length) return { media, json: read.json, warning };
+    }
+
+    if (finishReason) {
+      throw new NimError(`NVIDIA NIM did not return a usable image (finishReason: ${finishReason}).`, {
+        details: JSON.stringify(read.json).slice(0, 500),
+        hint: contentFilterWarning(finishReason),
+      });
     }
 
     if (pollUrl) return this.#poll(pollUrl, read.json);
 
     if (read.raw) {
-      throw new NimError("NVIDIA NIM returned an unexpected non-JSON response", { details: read.raw.slice(0, 500) });
+      throw new NimError("NVIDIA NIM returned an unexpected non-JSON response", {
+        details: read.raw.slice(0, 500),
+      });
     }
     throw new NimError("NVIDIA NIM response contained no image or video data", {
       details: JSON.stringify(read.json).slice(0, 2000),
@@ -337,13 +737,19 @@ export class NimClient {
   }
 
   async generateImage(params, defaults = {}, options = {}) {
-    const body = buildImageBody(params, defaults);
-    return this.post(params.model, body, options);
+    const info = modelInfo(params.model);
+    const built = buildImageBody(params, defaults, info);
+    const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
+    const result = await this.post(params.model, body, options);
+    return { ...result, dropped, clamped };
   }
 
   async generateVideo(params, defaults = {}, options = {}) {
-    const body = buildVideoBody(params, defaults);
-    return this.post(params.model, body, options);
+    const info = modelInfo(params.model);
+    const built = buildVideoBody(params, defaults, info);
+    const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
+    const result = await this.post(params.model, body, options);
+    return { ...result, dropped, clamped };
   }
 }
 

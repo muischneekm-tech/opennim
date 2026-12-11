@@ -1,13 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
+  applyModelSchema,
   buildImageBody,
   buildVideoBody,
   collectMediaCandidates,
   detectMediaType,
   extensionFor,
+  listModels,
+  modelInfo,
+  MODELS,
   NimClient,
   NimError,
+  readImageAsDataUri,
 } from "../src/nim.js";
 
 const PNG_BYTES = Buffer.from(
@@ -22,25 +30,108 @@ function jsonResponse(body, init = {}) {
   });
 }
 
-test("buildImageBody applies defaults and overrides", () => {
-  const body = buildImageBody({ prompt: "a cat", count: 2, seed: 42 }, { width: 512, height: 512 });
-  assert.equal(body.prompt, "a cat");
-  assert.equal(body.mode, "text-to-image");
-  assert.equal(body.n, 2);
-  assert.equal(body.width, 512);
-  assert.equal(body.height, 512);
-  assert.equal(body.seed, 42);
-  assert.equal(body.negative_prompt, undefined);
+/* ------------------------------------------------------------- registry --- */
+
+test("the model registry contains the endpoints verified on ai.api.nvidia.com", () => {
+  assert.equal(modelInfo("black-forest-labs/flux.2-klein-4b").endpoint, "/v1/genai/black-forest-labs/flux.2-klein-4b");
+  assert.equal(modelInfo("black-forest-labs/flux-3-image-klein").endpoint, "/v1/genai/black-forest-labs/flux-3-image-klein");
+  assert.equal(modelInfo("nvidia/cosmos3-nano").endpoint, "/v1/cosmos/nvidia/cosmos3-nano");
+
+  // Retired models must not be advertised any more.
+  assert.equal(modelInfo("black-forest-labs/flux.1-dev"), null);
+  assert.equal(modelInfo("nvidia/cosmos-predict2.5"), null);
+
+  const ids = listModels().map((entry) => entry.id);
+  assert.ok(ids.includes("nvidia/cosmos3-nano"));
 });
 
-test("buildVideoBody keeps optional fields out unless set", () => {
-  const body = buildVideoBody({ prompt: "a flying car" }, { num_frames: 61, fps: 24 });
-  assert.equal(body.prompt, "a flying car");
-  assert.equal(body.num_frames, 61);
-  assert.equal(body.fps, 24);
+test("the image body only contains fields the model accepts", () => {
+  const info = modelInfo("black-forest-labs/flux.2-klein-4b");
+  const body = buildImageBody({ prompt: "a cat", count: 2, seed: 42, negative_prompt: "blurry" }, {}, info);
+  assert.equal(body.prompt, "a cat");
+  assert.equal(body.samples, 2);
+  // "mode", "n" and "seed" are rejected by the API with HTTP 422.
   assert.equal(body.mode, undefined);
-  assert.equal(body.resolution, undefined);
+  assert.equal(body.n, undefined);
+  assert.equal(body.seed, undefined);
+  assert.equal(body.negative_prompt, undefined);
+
+  const { body: cleaned, dropped, clamped } = applyModelSchema(body, info);
+  assert.equal(cleaned.seed, undefined);
+  // samples=2 is not supported - the value is clamped instead of failing.
+  assert.equal(cleaned.samples, 1);
+  assert.ok(clamped.some((entry) => entry.startsWith("samples:")));
 });
+
+test("unsupported fields are dropped instead of breaking the request", () => {
+  const info = modelInfo("black-forest-labs/flux.2-klein-4b");
+  const { body, dropped } = applyModelSchema(
+    { prompt: "x", seed: 42, negative_prompt: "blurry", nonsense: true },
+    info,
+  );
+  assert.equal(body.seed, undefined);
+  assert.equal(body.negative_prompt, undefined);
+  assert.equal(body.nonsense, undefined);
+  assert.ok(dropped.includes("seed"));
+  assert.ok(dropped.includes("negative_prompt"));
+  assert.ok(dropped.includes("nonsense"));
+});
+
+test("applyModelSchema clamps invalid values instead of sending them", () => {
+  const info = modelInfo("black-forest-labs/flux.2-klein-4b");
+  const { body, clamped } = applyModelSchema({ prompt: "x", steps: 99, cfg_scale: 7 }, info);
+  assert.equal(body.steps, 4);
+  // FLUX.2 rejects cfg_scale > 1 with HTTP 422, so a stale config value is clamped.
+  assert.equal(body.cfg_scale, 1);
+  assert.ok(clamped.some((entry) => entry.startsWith("steps:")));
+  assert.ok(clamped.some((entry) => entry.startsWith("cfg_scale:")));
+});
+
+test("applyModelSchema still rejects values that cannot be repaired", () => {
+  const info = { allowed: new Set(["prompt", "resolution"]), constraints: { resolution: { values: ["720"] } } };
+  assert.throws(
+    () => applyModelSchema({ prompt: "x", resolution: "not-a-resolution" }, { ...info, id: "x" }),
+    (error) => {
+      assert.ok(error instanceof NimError);
+      assert.match(error.message, /resolution/);
+      return true;
+    },
+  );
+});
+
+test("buildVideoBody uses the cosmos model_mode contract", () => {
+  const info = modelInfo("nvidia/cosmos3-nano");
+  const body = buildVideoBody({ prompt: "a flying car" }, {}, info);
+  assert.equal(body.model_mode, "text2video");
+  assert.equal(body.prompt, "a flying car");
+  assert.equal(body.resolution, "720");
+  assert.equal(body.num_frames, 189);
+  assert.equal(body.fps, 24);
+  assert.equal(body.num_inference_steps, 35);
+  assert.equal(body.input_reference, undefined);
+  assert.equal(body.mode, undefined);
+});
+
+test("buildVideoBody switches to image2video when an image is given", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-image-"));
+  const imageFile = path.join(dir, "start.png");
+  fs.writeFileSync(imageFile, PNG_BYTES);
+
+  const info = modelInfo("nvidia/cosmos3-nano");
+  const body = buildVideoBody({ prompt: "zoom in", image_path: imageFile }, {}, info);
+  assert.equal(body.model_mode, "image2video");
+  assert.ok(body.input_reference.startsWith("data:image/png;base64,"));
+});
+
+test("readImageAsDataUri rejects files that are not images", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-image-"));
+  const file = path.join(dir, "note.txt");
+  fs.writeFileSync(file, "hello");
+  assert.throws(() => readImageAsDataUri(file), /not a supported image file/);
+  assert.throws(() => readImageAsDataUri(path.join(dir, "missing.png")), /Could not read/);
+});
+
+/* ------------------------------------------------------------ candidates --- */
 
 test("collectMediaCandidates finds base64 artifacts and urls", () => {
   const candidates = collectMediaCandidates({
@@ -52,6 +143,12 @@ test("collectMediaCandidates finds base64 artifacts and urls", () => {
   assert.equal(candidates[1].kind, "url");
 });
 
+test("collectMediaCandidates understands the cosmos b64_video field", () => {
+  const candidates = collectMediaCandidates({ b64_video: PNG_BYTES.toString("base64") });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].kind, "base64");
+});
+
 test("detectMediaType recognises png and mp4", () => {
   assert.equal(detectMediaType(PNG_BYTES), "image/png");
   const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
@@ -59,22 +156,46 @@ test("detectMediaType recognises png and mp4", () => {
   assert.equal(extensionFor("video/mp4"), "mp4");
 });
 
+/* ---------------------------------------------------------------- client --- */
+
 test("NimClient generates an image from a base64 artifact response", async () => {
   let captured;
   const client = new NimClient({
     apiKey: "nvapi-test",
     fetchImpl: async (url, init) => {
       captured = { url, init };
-      return jsonResponse({ artifacts: [{ base64: PNG_BYTES.toString("base64") }] });
+      return jsonResponse({ artifacts: [{ base64: PNG_BYTES.toString("base64"), finishReason: "SUCCESS" }] });
     },
   });
 
-  const { media } = await client.generateImage({ prompt: "a cat", model: "black-forest-labs/flux.1-dev" });
-  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev");
+  const { media } = await client.generateImage({
+    prompt: "a cat",
+    model: "black-forest-labs/flux.2-klein-4b",
+  });
+  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b");
   assert.equal(captured.init.headers.Authorization, "Bearer nvapi-test");
   assert.equal(media.length, 1);
   assert.equal(media[0].mediaType, "image/png");
   assert.deepEqual(media[0].data, PNG_BYTES);
+});
+
+test("NimClient posts videos to the cosmos endpoint", async () => {
+  let captured;
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async (url, init) => {
+      captured = { url, body: JSON.parse(init.body) };
+      return new Response(mp4, { status: 200, headers: { "content-type": "video/mp4" } });
+    },
+  });
+
+  const { media } = await client.generateVideo({ prompt: "a flying car", model: "nvidia/cosmos3-nano" });
+  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
+  assert.equal(captured.body.model_mode, "text2video");
+  assert.equal(media.length, 1);
+  assert.equal(media[0].mediaType, "video/mp4");
+  assert.deepEqual(media[0].data, mp4);
 });
 
 test("NimClient handles binary video responses", async () => {
@@ -84,24 +205,95 @@ test("NimClient handles binary video responses", async () => {
     fetchImpl: async () => new Response(mp4, { status: 200, headers: { "content-type": "video/mp4" } }),
   });
 
-  const { media } = await client.generateVideo({ prompt: "a flying car", model: "nvidia/cosmos-predict2.5" });
+  const { media } = await client.generateVideo({ prompt: "a flying car", model: "nvidia/cosmos3-nano" });
   assert.equal(media.length, 1);
   assert.equal(media[0].mediaType, "video/mp4");
   assert.deepEqual(media[0].data, mp4);
 });
 
-test("NimClient surfaces HTTP errors", async () => {
+test("NimClient surfaces HTTP errors with a hint", async () => {
   const client = new NimClient({
     apiKey: "nvapi-test",
     fetchImpl: async () => jsonResponse({ detail: "invalid api key" }, { status: 401 }),
   });
 
   await assert.rejects(
-    () => client.generateImage({ prompt: "x", model: "black-forest-labs/flux.1-dev" }),
+    () => client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
     (error) => {
       assert.ok(error instanceof NimError);
       assert.equal(error.status, 401);
       assert.match(error.details, /invalid api key/);
+      assert.match(error.hint, /configure_nvidia_nim/);
+      return true;
+    },
+  );
+});
+
+test("NimClient explains that a model is not enabled for the account", async () => {
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async () =>
+      jsonResponse(
+        { status: 404, title: "Not Found", detail: "Function 'abc': Not found for account 'xyz'" },
+        { status: 404 },
+      ),
+  });
+
+  await assert.rejects(
+    () => client.generateImage({ prompt: "x", model: "stabilityai/stable-diffusion-3-medium" }),
+    (error) => {
+      assert.equal(error.status, 404);
+      assert.match(error.hint, /build\.nvidia\.com/);
+      return true;
+    },
+  );
+});
+
+test("NimClient returns the CONTENT_FILTERED placeholder with a warning", async () => {
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async () =>
+      jsonResponse({ artifacts: [{ base64: PNG_BYTES.toString("base64"), finishReason: "CONTENT_FILTERED" }] }),
+  });
+
+  const { media, warning } = await client.generateImage({
+    prompt: "x",
+    model: "black-forest-labs/flux.2-klein-4b",
+  });
+  assert.equal(media.length, 1);
+  assert.match(warning, /safety filter/);
+  assert.match(warning, /placeholder/);
+});
+
+test("NimClient reports CONTENT_FILTERED as an error when no placeholder is returned", async () => {
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async () => jsonResponse({ artifacts: [{ finishReason: "CONTENT_FILTERED" }] }),
+  });
+
+  await assert.rejects(
+    () => client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
+    (error) => {
+      assert.ok(error instanceof NimError);
+      assert.match(error.message, /CONTENT_FILTERED/);
+      assert.match(error.hint, /safety filter/);
+      return true;
+    },
+  );
+});
+
+test("NimClient explains a 404 page-not-found with the build.nvidia.com hint", async () => {
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async () => new Response("404 page not found", { status: 404 }),
+  });
+
+  await assert.rejects(
+    () => client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" }),
+    (error) => {
+      assert.equal(error.status, 404);
+      assert.match(error.hint, /build\.nvidia\.com/);
+      assert.match(error.hint, /cosmos3-nano/);
       return true;
     },
   );
@@ -119,8 +311,29 @@ test("NimClient polls asynchronous jobs until media is ready", async () => {
     },
   });
 
-  const { media } = await client.generateVideo({ prompt: "x", model: "nvidia/cosmos-predict2.5" });
+  const { media } = await client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" });
   assert.equal(calls, 2);
   assert.equal(media.length, 1);
   assert.equal(media[0].mediaType, "image/png");
+});
+
+test("NimClient reports progress while polling", async () => {
+  const updates = [];
+  let calls = 0;
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    pollIntervalMs: 1,
+    onProgress: async (update) => {
+      updates.push(update);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return jsonResponse({ status: "running", status_url: "https://ai.api.nvidia.com/jobs/1" });
+      return jsonResponse({ status: "completed", artifacts: [{ base64: PNG_BYTES.toString("base64") }] });
+    },
+  });
+
+  await client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" });
+  assert.ok(updates.length >= 1, "no progress notification was sent");
+  assert.match(updates[0].message, /Waiting for the NVIDIA NIM job/);
 });

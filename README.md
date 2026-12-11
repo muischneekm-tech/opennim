@@ -7,8 +7,8 @@
 [![GitHub](https://img.shields.io/badge/github-muischneekm-tech%2Fopennim-181717?logo=github)](https://github.com/muischneekm-tech/opennim)
 
 Global npm installer for an MCP server that lets **Claude Code** and **OpenCode** generate
-**images and videos with NVIDIA NIM** (`https://ai.api.nvidia.com`) – including FLUX,
-Stable Diffusion and NVIDIA Cosmos models.
+**images and videos with NVIDIA NIM** (`https://ai.api.nvidia.com`) – including FLUX.2,
+FLUX.3 and NVIDIA Cosmos models.
 
 The AI can also **store your NVIDIA API key for you**: just tell the assistant
 *"set the NVIDIA NIM API key to nvapi-…"* and it calls the `configure_nvidia_nim` tool.
@@ -104,26 +104,43 @@ right place if not. The AI can run this command itself if the generation tools a
 | --- | --- |
 | `configure_nvidia_nim` | store the API key + defaults (base URL, models, output folder) |
 | `nim_status` | show whether a key is configured and which models are used |
-| `list_nim_models` | list known image/video model ids |
+| `list_nim_models` | list known image/video model ids with their endpoints |
 | `generate_image` | text → image, returns the image inline and saves it to disk |
-| `generate_video` | text → video, saves an `.mp4` and returns its absolute path |
+| `generate_video` | text or image → video, saves an `.mp4` and returns its absolute path |
+
+Both generation tools accept `output_dir`, `filename` and `output_path` to control where the
+file is written. `generate_image` also accepts `image_path` for image editing, and
+`generate_video` accepts `image_path` as the starting frame for image-to-video.
 
 Generated files are written to `<project>/nim-media/` by default (or the folder you configure).
 
+Long running video jobs send MCP **progress notifications**, so clients do not abort the call
+while the NVIDIA job is still polling.
+
 ## Models
 
-Image models (default `black-forest-labs/flux.1-dev`):
+Image models (default `black-forest-labs/flux.2-klein-4b`):
 
-- `black-forest-labs/flux.1-dev`
-- `stabilityai/stable-diffusion-3-medium`
+- `black-forest-labs/flux.2-klein-4b` – `POST /v1/genai/black-forest-labs/flux.2-klein-4b`
+  (width/height 768–1344 step 64, steps 1–4, cfg_scale 1, samples 1)
+- `black-forest-labs/flux-3-image-klein` – `POST /v1/genai/black-forest-labs/flux-3-image-klein`
+  (width/height 512–1568 step 16, steps 1–50, cfg_scale 1–20, samples 1)
 
-Video models (default `nvidia/cosmos-predict2.5`):
+Video models (default `nvidia/cosmos3-nano`):
 
-- `nvidia/cosmos-predict2.5`
-- `nvidia/cosmos-predict1-7b-text2world`
+- `nvidia/cosmos3-nano` – `POST /v1/cosmos/nvidia/cosmos3-nano`, body uses `model_mode`
+  (`text2video`, `image2video` or `text2image`). Responses contain `b64_video` or `b64_image`.
+
+Retired models are rejected by NVIDIA and are no longer listed: `black-forest-labs/flux.1-dev`
+and `flux.1-schnell` (HTTP 410 since 2026-12-06) as well as
+`stabilityai/stable-diffusion-3-medium`. Config files that still reference them are migrated
+automatically to the current defaults.
 
 Any other model id from your NVIDIA account works too – pass it as `model` or store it with
-`configure_nvidia_nim`.
+`configure_nvidia_nim`. Preview models must be enabled for your account on
+[build.nvidia.com](https://build.nvidia.com); otherwise the endpoint answers `404 page not found`.
+If a value is outside the model limits it is clamped (for example `cfg_scale: 7` becomes `1` for
+FLUX.2), and unsupported fields are dropped instead of failing the request.
 
 ## Manual configuration
 
@@ -141,7 +158,7 @@ Claude Code (`.mcp.json` in your project):
 }
 ```
 
-OpenCode (`~/.config/opencode/opencode.json`):
+OpenCode (`~/.config/opencode/opencode.json` or `opencode.jsonc`):
 
 ```jsonc
 {
@@ -157,6 +174,9 @@ OpenCode (`~/.config/opencode/opencode.json`):
 }
 ```
 
+OpenCode v2 stores servers under `mcp.servers`; the installer also reads and migrates the
+legacy flat `mcp.<name>` form automatically.
+
 ## Development
 
 ```bash
@@ -170,9 +190,12 @@ node src/cli.js install --client all --scope user
 - The API key is stored in plain text in your user profile; on Linux/macOS the file is chmod `600`.
   Use the `NVIDIA_API_KEY` environment variable if you prefer not to store it.
 - Video generation can take minutes. The server waits for the NIM job and polls it if the API
-  answers asynchronously.
-- `extra_body` lets you pass model specific fields (for example `image`, `negative_prompt`,
-  `strength`) that are not exposed as dedicated arguments.
+  answers asynchronously. Progress notifications keep the client from timing out.
+- NVIDIA's safety filter may answer with HTTP 200 and `finishReason: CONTENT_FILTERED`. The file
+  is then NVIDIA's placeholder image, not a generated result – the tool returns it together with
+  a warning so the prompt can be rephrased.
+- `extra_body` lets you pass model specific fields that are not exposed as dedicated arguments.
+  Fields the selected model does not support are dropped and reported in the tool output.
 
 ## License
 

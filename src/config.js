@@ -1,9 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_VIDEO_MODEL,
+  RETIRED_MODELS,
+  checkConstraint,
+  modelInfo,
+} from "./nim.js";
 
-export const DEFAULT_IMAGE_MODEL = "black-forest-labs/flux.1-dev";
-export const DEFAULT_VIDEO_MODEL = "nvidia/cosmos-predict2.5";
+export { DEFAULT_IMAGE_MODEL, DEFAULT_VIDEO_MODEL };
 export const DEFAULT_BASE_URL = "https://ai.api.nvidia.com";
 
 export function defaultConfig() {
@@ -15,19 +21,10 @@ export function defaultConfig() {
     imageEndpoint: null,
     videoEndpoint: null,
     outputDir: null,
-    imageDefaults: {
-      mode: "text-to-image",
-      width: 1024,
-      height: 1024,
-      cfg_scale: 7,
-      steps: 30,
-    },
-    videoDefaults: {
-      mode: null,
-      num_frames: 121,
-      fps: 16,
-      resolution: "720p",
-    },
+    // Model specific values (e.g. FLUX.2 requires cfg_scale=1) live in the
+    // model registry; only user overrides are stored here.
+    imageDefaults: {},
+    videoDefaults: {},
   };
 }
 
@@ -59,13 +56,55 @@ function mergeDeep(base, extra) {
   return out;
 }
 
+/**
+ * Drops stored default values that the current model does not accept.
+ * Old versions wrote cfg_scale=7 / steps=30 / mode=... which makes every
+ * request fail with HTTP 422 or silently degrades quality. Dropping the value
+ * lets the model registry supply the correct default.
+ */
+function sanitizeDefaults(defaults, info) {
+  if (!defaults || typeof defaults !== "object") return {};
+  if (!info) return defaults;
+  const out = {};
+  for (const [key, value] of Object.entries(defaults)) {
+    if (value === undefined || value === null) continue;
+    if (info.allowed && !info.allowed.has(key)) continue;
+    const constraint = info.constraints?.[key];
+    if (constraint && !checkConstraint(constraint, value).ok) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Migrates config files written by older versions: retired model ids are
+ * replaced with the current defaults and stale parameter defaults are dropped.
+ */
+export function migrateConfig(config) {
+  const retiredImage = RETIRED_MODELS.has(config.imageModel) || !config.imageModel;
+  const retiredVideo = RETIRED_MODELS.has(config.videoModel) || !config.videoModel;
+  if (retiredImage) config.imageModel = DEFAULT_IMAGE_MODEL;
+  if (retiredVideo) config.videoModel = DEFAULT_VIDEO_MODEL;
+  // Defaults that were tuned for a retired model are dropped as well, so the
+  // new model starts with its own registry defaults.
+  config.imageDefaults = sanitizeDefaults(
+    retiredImage ? {} : config.imageDefaults,
+    modelInfo(config.imageModel),
+  );
+  config.videoDefaults = sanitizeDefaults(
+    retiredVideo ? {} : config.videoDefaults,
+    modelInfo(config.videoModel),
+  );
+  return config;
+}
+
 export async function loadConfig() {
   const file = configPath();
   const defaults = defaultConfig();
   try {
     const raw = await fs.promises.readFile(file, "utf8");
     const parsed = JSON.parse(raw);
-    return mergeDeep(defaults, parsed);
+    return migrateConfig(mergeDeep(defaults, parsed));
   } catch (error) {
     if (error && error.code !== "ENOENT") {
       throw new Error(`Could not read config at ${file}: ${error.message}`);

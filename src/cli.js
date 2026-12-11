@@ -35,6 +35,25 @@ function resolveExecutable(name) {
   return null;
 }
 
+/**
+ * Resolves the node binary that is used to start the MCP server.
+ *
+ * process.execPath is the most reliable source: it is the interpreter that
+ * runs this installer right now, so it always exists - even in GUI shells
+ * that have no PATH at all (nvm, fnm and volta set PATH only in the
+ * interactive profile). The PATH lookup is only the fallback.
+ */
+function resolveNodeBinary() {
+  const execPath = process.execPath;
+  if (execPath && fs.existsSync(execPath)) {
+    const base = path.basename(execPath).toLowerCase();
+    if (base === "node" || base === "node.exe") return execPath;
+  }
+  const resolved = resolveExecutable("node");
+  if (resolved) return resolved.file;
+  return execPath || "node";
+}
+
 function spawnExecutable(resolved, args, options = {}) {
   if (resolved.kind === "cmd") {
     return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/c", "call", resolved.file, ...args], {
@@ -185,6 +204,93 @@ function entryText(name, entry, indent = "      ") {
   return `${indent}"${name}": {\n${indent}  "type": "${entry.type}",\n${indent}  "command": ${command}\n${indent}}`;
 }
 
+/** Leading whitespace of the line that contains `index`. */
+function indentAt(raw, index) {
+  const lineStart = raw.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
+  return /^[ \t]*/.exec(raw.slice(lineStart, index))[0];
+}
+
+/**
+ * OpenCode reads MCP servers from two places:
+ *
+ *   current:  "mcp": { "servers": { "<name>": { ... } } }
+ *   legacy:   "mcp": { "<name>": { ... } }
+ *
+ * The current OpenCode CLI (>= 2.x) writes the "servers" form. The flat form
+ * is still accepted by older installs, so both are detected when reading and
+ * the "servers" form is written.
+ */
+function findMcpSection(raw) {
+  return findKeyObject(raw, "mcp");
+}
+
+function findServersSection(raw) {
+  const mcp = findMcpSection(raw);
+  if (!mcp) return null;
+  const inner = raw.slice(mcp.open + 1, mcp.close);
+  const match = /"servers"\s*:\s*\{/.exec(inner);
+  if (!match) return null;
+  const keyIndex = mcp.open + 1 + match.index;
+  const open = mcp.open + 1 + match.index + match[0].length - 1;
+  const close = findMatchingBrace(raw, open);
+  if (close < 0) return null;
+  return { open, close, keyIndex };
+}
+
+/**
+ * Finds a server entry in the OpenCode config.
+ * The "servers" section is searched first; the legacy flat form inside "mcp"
+ * is only used when there is no "servers" section at all.
+ *
+ * Returns { keyStart, entryOpen, entryClose, inServers } or null.
+ */
+function findOpencodeEntry(raw, name) {
+  const pattern = new RegExp(`"${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:\\s*\\{`);
+  const servers = findServersSection(raw);
+  const mcp = findMcpSection(raw);
+
+  const locate = (scope) => {
+    if (!scope) return null;
+    const inner = raw.slice(scope.open + 1, scope.close);
+    const match = pattern.exec(inner);
+    if (!match) return null;
+    const keyStart = scope.open + 1 + match.index;
+    const braceOffset = inner.slice(match.index).indexOf("{");
+    const entryOpen = keyStart + braceOffset;
+    const entryClose = findMatchingBrace(raw, entryOpen);
+    if (entryClose < 0) return null;
+    return { keyStart, entryOpen, entryClose };
+  };
+
+  const inServers = locate(servers);
+  if (inServers) return { ...inServers, inServers: true };
+
+  const legacy = locate(mcp);
+  if (legacy) return { ...legacy, inServers: false };
+
+  return null;
+}
+
+/**
+ * Removes a server entry including a surrounding comma, keeping the JSON
+ * valid in both the "servers" and the legacy flat form.
+ */
+function removeEntryText(raw, entry) {
+  let start = entry.keyStart;
+  while (start > 0 && /\s/.test(raw[start - 1])) start -= 1;
+
+  let end = entry.entryClose + 1;
+  if (raw[end] === ",") {
+    end += 1;
+  } else {
+    // The entry is the last one - remove the comma in front of it as well.
+    let prev = start - 1;
+    while (prev >= 0 && /\s/.test(raw[prev])) prev -= 1;
+    if (raw[prev] === ",") start = prev;
+  }
+  return raw.slice(0, start) + raw.slice(end);
+}
+
 async function upsertOpencodeServer(file, name, entry) {
   let raw = null;
   try {
@@ -205,35 +311,67 @@ async function upsertOpencodeServer(file, name, entry) {
   // Make sure the file is valid before touching it.
   parseJsonc(raw);
 
-  const servers = findKeyObject(raw, "servers");
-  const mcp = findKeyObject(raw, "mcp");
+  const existing = findOpencodeEntry(raw, name);
+  if (existing) {
+    const current = raw.slice(existing.entryOpen, existing.entryClose + 1);
+    const indent = indentAt(raw, existing.keyStart);
+    const replacement = `{\n${indent}  "type": "${entry.type}",\n${indent}  "command": ${JSON.stringify(entry.command)}\n${indent}}`;
 
-  if (servers) {
-    const inner = raw.slice(servers.open + 1, servers.close);
-    const existing = new RegExp(`"${name}"\\s*:\\s*\\{`).exec(inner);
-    if (existing) {
-      const keyStart = servers.open + 1 + existing.index;
-      const braceOffset = inner.slice(existing.index).indexOf("{");
-      const entryOpen = keyStart + braceOffset;
-      const entryClose = findMatchingBrace(raw, entryOpen);
-      const current = raw.slice(entryOpen, entryClose + 1);
-      const replacement = `{\n        "type": "${entry.type}",\n        "command": ${JSON.stringify(entry.command)}\n      }`;
+    if (existing.inServers) {
       if (current === replacement) return { changed: false, file };
-      const updated = raw.slice(0, entryOpen) + replacement + raw.slice(entryClose + 1);
+      const updated = raw.slice(0, existing.entryOpen) + replacement + raw.slice(existing.entryClose + 1);
       await fs.promises.writeFile(file, updated, "utf8");
       return { changed: true, file };
     }
+
+    // Legacy flat entry - move it into the "servers" section.
+    const withoutEntry = removeEntryText(raw, existing);
+    const servers = findServersSection(withoutEntry);
+    if (servers) {
+      const inner = withoutEntry.slice(servers.open + 1, servers.close);
+      const isEmpty = inner.trim() === "";
+      const entryIndent = `${indentAt(withoutEntry, servers.keyIndex)}  `;
+      const block = `\n${entryText(name, entry, entryIndent)}${isEmpty ? "" : ","}`;
+      const updated = withoutEntry.slice(0, servers.open + 1) + block + withoutEntry.slice(servers.open + 1);
+      await fs.promises.writeFile(file, updated, "utf8");
+      return { changed: true, file, migrated: true };
+    }
+
+    const mcp = findMcpSection(withoutEntry);
+    if (mcp) {
+      const mcpInner = withoutEntry.slice(mcp.open + 1, mcp.close);
+      const isEmpty = mcpInner.trim() === "";
+      const mcpIndent = indentAt(withoutEntry, mcp.keyIndex);
+      const serversIndent = `${mcpIndent}  `;
+      const block = `\n${serversIndent}"servers": {\n${entryText(name, entry, `${serversIndent}  `)}\n${serversIndent}}${isEmpty ? "" : ","}`;
+      const updated = withoutEntry.slice(0, mcp.open + 1) + block + withoutEntry.slice(mcp.open + 1);
+      await fs.promises.writeFile(file, updated, "utf8");
+      return { changed: true, file, migrated: true };
+    }
+
+    const updated = withoutEntry.slice(0, existing.entryOpen) + replacement + withoutEntry.slice(existing.entryClose + 1);
+    await fs.promises.writeFile(file, updated, "utf8");
+    return { changed: true, file };
+  }
+
+  const servers = findServersSection(raw);
+  if (servers) {
+    const inner = raw.slice(servers.open + 1, servers.close);
     const isEmpty = inner.trim() === "";
-    const block = `\n    ${entryText(name, entry, "    ")}${isEmpty ? "" : ","}`;
+    const entryIndent = `${indentAt(raw, servers.keyIndex)}  `;
+    const block = `\n${entryText(name, entry, entryIndent)}${isEmpty ? "" : ","}`;
     const updated = raw.slice(0, servers.open + 1) + block + raw.slice(servers.open + 1);
     await fs.promises.writeFile(file, updated, "utf8");
     return { changed: true, file };
   }
 
+  const mcp = findMcpSection(raw);
   if (mcp) {
     const mcpInner = raw.slice(mcp.open + 1, mcp.close);
     const isEmpty = mcpInner.trim() === "";
-    const block = `\n    "servers": {\n      ${entryText(name, entry, "      ")}\n    }${isEmpty ? "" : ","}`;
+    const mcpIndent = indentAt(raw, mcp.keyIndex);
+    const serversIndent = `${mcpIndent}  `;
+    const block = `\n${serversIndent}"servers": {\n${entryText(name, entry, `${serversIndent}  `)}\n${serversIndent}}${isEmpty ? "" : ","}`;
     const updated = raw.slice(0, mcp.open + 1) + block + raw.slice(mcp.open + 1);
     await fs.promises.writeFile(file, updated, "utf8");
     return { changed: true, file };
@@ -242,7 +380,7 @@ async function upsertOpencodeServer(file, name, entry) {
   const closeIndex = raw.lastIndexOf("}");
   const before = raw.slice(0, closeIndex).replace(/\s+$/, "");
   const needsComma = !before.endsWith("{") && !before.endsWith(",") && !before.endsWith("[");
-  const block = `${needsComma ? "," : ""}\n  "mcp": {\n    "servers": {\n      ${entryText(name, entry, "      ")}\n    }\n  }\n`;
+  const block = `${needsComma ? "," : ""}\n  "mcp": {\n    "servers": {\n${entryText(name, entry, "      ")}\n    }\n  }\n`;
   const updated = before + block + raw.slice(closeIndex);
   await fs.promises.writeFile(file, updated, "utf8");
   return { changed: true, file };
@@ -257,30 +395,10 @@ async function removeOpencodeServer(file, name) {
     return { changed: false, file, reason: "file not found" };
   }
 
-  const servers = findKeyObject(raw, "servers");
-  if (!servers) return { changed: false, file, reason: "no mcp.servers section" };
+  const entry = findOpencodeEntry(raw, name);
+  if (!entry) return { changed: false, file, reason: "entry not found" };
 
-  const inner = raw.slice(servers.open + 1, servers.close);
-  const existing = new RegExp(`"${name}"\\s*:\\s*\\{`).exec(inner);
-  if (!existing) return { changed: false, file, reason: "entry not found" };
-
-  const keyStart = servers.open + 1 + existing.index;
-  const braceOffset = inner.slice(existing.index).indexOf("{");
-  const entryOpen = keyStart + braceOffset;
-  const entryClose = findMatchingBrace(raw, entryOpen);
-
-  let start = keyStart;
-  while (start > 0 && /\s/.test(raw[start - 1])) start -= 1;
-  let end = entryClose + 1;
-  if (raw[end] === ",") {
-    end += 1;
-  } else {
-    // The entry was the last one - remove the comma in front of it as well.
-    let prev = start - 1;
-    while (prev >= 0 && /\s/.test(raw[prev])) prev -= 1;
-    if (raw[prev] === ",") start = prev;
-  }
-  const updated = raw.slice(0, start) + raw.slice(end);
+  const updated = removeEntryText(raw, entry);
   await fs.promises.writeFile(file, updated, "utf8");
   return { changed: true, file };
 }
@@ -295,21 +413,33 @@ function claudeUserConfig() {
   return path.join(os.homedir(), ".claude.json");
 }
 
+/**
+ * Returns the OpenCode config file that should be used.
+ * A .jsonc file is preferred because it is the format OpenCode documents and
+ * because it keeps comments - but an existing .json is used as well.
+ */
+function opencodeConfigPath(dir) {
+  const jsonc = path.join(dir, "opencode.jsonc");
+  const json = path.join(dir, "opencode.json");
+  if (fs.existsSync(jsonc)) return jsonc;
+  if (fs.existsSync(json)) return json;
+  return json;
+}
+
 function opencodeGlobalConfig() {
   const dir = process.env.XDG_CONFIG_HOME
     ? path.join(process.env.XDG_CONFIG_HOME, "opencode")
     : path.join(os.homedir(), ".config", "opencode");
-  const jsonc = path.join(dir, "opencode.jsonc");
-  return fs.existsSync(jsonc) ? jsonc : path.join(dir, "opencode.json");
+  return opencodeConfigPath(dir);
 }
 
 function opencodeProjectConfig(cwd) {
-  const jsonc = path.join(cwd, "opencode.jsonc");
-  return fs.existsSync(jsonc) ? jsonc : path.join(cwd, "opencode.json");
+  return opencodeConfigPath(cwd);
 }
 
 async function registerClaude({ name, scope, cwd }) {
   const cli = "claude";
+  const node = resolveNodeBinary();
   if (commandExists("claude")) {
     const args = [
       "mcp",
@@ -320,7 +450,7 @@ async function registerClaude({ name, scope, cwd }) {
       "stdio",
       name,
       "--",
-      process.execPath,
+      node,
       SERVER_PATH,
     ];
     let result = run(cli, args);
@@ -340,7 +470,7 @@ async function registerClaude({ name, scope, cwd }) {
   config.mcpServers = config.mcpServers && typeof config.mcpServers === "object" ? config.mcpServers : {};
   config.mcpServers[name] = {
     type: "stdio",
-    command: process.execPath,
+    command: node,
     args: [SERVER_PATH],
   };
   await writeJsonFile(file, config);
@@ -348,17 +478,18 @@ async function registerClaude({ name, scope, cwd }) {
 }
 
 async function registerOpencode({ name, scope, cwd }) {
+  const node = resolveNodeBinary();
   if (commandExists("opencode")) {
     const args = ["mcp", "add", name];
     if (scope === "user") args.push("--global");
-    args.push("--", process.execPath, SERVER_PATH);
+    args.push("--", node, SERVER_PATH);
     const result = run("opencode", args);
     if (result.ok) return { ok: true, how: "opencode mcp add" };
     return { ok: false, reason: result.reason, command: result.printed };
   }
 
   const file = scope === "user" ? opencodeGlobalConfig() : opencodeProjectConfig(cwd);
-  const entry = { type: "local", command: [process.execPath, SERVER_PATH] };
+  const entry = { type: "local", command: [node, SERVER_PATH] };
   const result = await upsertOpencodeServer(file, name, entry);
   return {
     ok: true,
@@ -428,7 +559,7 @@ function parseArgs(argv) {
 async function cmdInstall(options) {
   const targets = options.client === "all" ? ["claude", "opencode"] : [options.client];
   console.log(`Installing ${options.name} MCP server (${options.scope} scope)`);
-  console.log(`  node:   ${process.execPath}`);
+  console.log(`  node:   ${resolveNodeBinary()}`);
   console.log(`  server: ${SERVER_PATH}`);
   for (const target of targets) {
     const register = target === "claude" ? registerClaude : registerOpencode;
@@ -458,6 +589,20 @@ async function cmdUninstall(options) {
   }
 }
 
+/**
+ * Reads the registered entry of an MCP server from a client config.
+ * OpenCode accepts two layouts, so both are checked.
+ */
+function opencodeEntry(data, name) {
+  const current = data?.mcp?.servers?.[name];
+  if (current) return { entry: current, layout: "mcp.servers" };
+  const legacy = data?.mcp?.[name];
+  if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
+    return { entry: legacy, layout: "mcp (legacy flat)" };
+  }
+  return { entry: null, layout: null };
+}
+
 async function readClientEntry(target, options) {
   const file =
     target === "claude"
@@ -468,11 +613,27 @@ async function readClientEntry(target, options) {
         ? opencodeGlobalConfig()
         : opencodeProjectConfig(options.cwd);
   const { data } = await readJsonFile(file).catch(() => ({ data: null }));
-  const entry =
-    target === "claude" ? data?.mcpServers?.[options.name] : data?.mcp?.servers?.[options.name];
-  const serverPath = target === "claude" ? entry?.args?.[0] : entry?.command?.[1];
-  const command = target === "claude" ? entry?.command : entry?.command?.[0];
-  return { file, entry, serverPath, command };
+
+  if (target === "claude") {
+    const entry = data?.mcpServers?.[options.name] || null;
+    return {
+      file,
+      entry,
+      layout: entry ? "mcpServers" : null,
+      serverPath: entry?.args?.[0],
+      command: entry?.command,
+    };
+  }
+
+  const { entry, layout } = opencodeEntry(data, options.name);
+  const commandArray = Array.isArray(entry?.command) ? entry.command : null;
+  return {
+    file,
+    entry,
+    layout,
+    serverPath: commandArray?.[1],
+    command: commandArray?.[0],
+  };
 }
 
 // Makes sure the MCP server is registered and points to a file that exists.
@@ -480,12 +641,13 @@ async function readClientEntry(target, options) {
 // time a tool of it is used - this command only repairs the registration.
 async function cmdEnsure(options) {
   const targets = options.client === "all" ? ["claude", "opencode"] : [options.client];
+  const node = resolveNodeBinary();
   let repaired = 0;
 
   for (const target of targets) {
     const current = await readClientEntry(target, options);
     const pathExists = current.serverPath ? fs.existsSync(current.serverPath) : false;
-    const commandOk = current.command === process.execPath;
+    const commandOk = current.command === node;
 
     if (current.entry && pathExists && commandOk) {
       console.log(`  [ok] ${target}: registered (${current.file})`);
@@ -510,7 +672,8 @@ async function cmdEnsure(options) {
   }
 }
 
-async function cmdStatus(options) {  const config = await loadConfig();
+async function cmdStatus(options) {
+  const config = await loadConfig();
   const key = resolveApiKey(config);
   console.log("NVIDIA NIM media MCP");
   console.log(`  config file      : ${configPath()}`);
@@ -536,9 +699,10 @@ async function cmdStatus(options) {  const config = await loadConfig();
   const opencodeFile =
     options.scope === "user" ? opencodeGlobalConfig() : opencodeProjectConfig(options.cwd);
   const opencodeData = await readJsonFile(opencodeFile).catch(() => ({ data: null }));
+  const { entry, layout } = opencodeEntry(opencodeData.data, options.name);
   console.log(
     `  opencode         : ${
-      opencodeData.data?.mcp?.servers?.[options.name] ? "registered" : "not registered"
+      entry ? `registered (${layout})` : "not registered"
     } (${opencodeFile})`,
   );
 }
