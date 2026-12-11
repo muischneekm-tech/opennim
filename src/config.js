@@ -3,13 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import {
   DEFAULT_IMAGE_MODEL,
-  DEFAULT_VIDEO_MODEL,
   RETIRED_MODELS,
   checkConstraint,
   modelInfo,
 } from "./nim.js";
 
-export { DEFAULT_IMAGE_MODEL, DEFAULT_VIDEO_MODEL };
+export { DEFAULT_IMAGE_MODEL };
 export const DEFAULT_BASE_URL = "https://ai.api.nvidia.com";
 
 export function defaultConfig() {
@@ -17,14 +16,11 @@ export function defaultConfig() {
     baseUrl: DEFAULT_BASE_URL,
     apiKey: null,
     imageModel: DEFAULT_IMAGE_MODEL,
-    videoModel: DEFAULT_VIDEO_MODEL,
     imageEndpoint: null,
-    videoEndpoint: null,
     outputDir: null,
     // Model specific values (e.g. FLUX.2 requires cfg_scale=1) live in the
     // model registry; only user overrides are stored here.
     imageDefaults: {},
-    videoDefaults: {},
   };
 }
 
@@ -78,22 +74,21 @@ function sanitizeDefaults(defaults, info) {
 
 /**
  * Migrates config files written by older versions: retired model ids are
- * replaced with the current defaults and stale parameter defaults are dropped.
+ * replaced with the current default, stale parameter defaults are dropped and
+ * the settings of the removed video feature are deleted.
  */
 export function migrateConfig(config) {
+  delete config.videoModel;
+  delete config.videoEndpoint;
+  delete config.videoDefaults;
+
   const retiredImage = RETIRED_MODELS.has(config.imageModel) || !config.imageModel;
-  const retiredVideo = RETIRED_MODELS.has(config.videoModel) || !config.videoModel;
   if (retiredImage) config.imageModel = DEFAULT_IMAGE_MODEL;
-  if (retiredVideo) config.videoModel = DEFAULT_VIDEO_MODEL;
   // Defaults that were tuned for a retired model are dropped as well, so the
   // new model starts with its own registry defaults.
   config.imageDefaults = sanitizeDefaults(
     retiredImage ? {} : config.imageDefaults,
     modelInfo(config.imageModel),
-  );
-  config.videoDefaults = sanitizeDefaults(
-    retiredVideo ? {} : config.videoDefaults,
-    modelInfo(config.videoModel),
   );
   return config;
 }

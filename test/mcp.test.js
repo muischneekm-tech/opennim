@@ -33,7 +33,7 @@ test("the MCP server exposes the NIM tools over stdio", async () => {
       const names = tools.map((tool) => tool.name);
       assert.deepEqual(
         names.sort(),
-        ["configure_nvidia_nim", "generate_image", "generate_video", "list_nim_models", "nim_status"],
+        ["configure_nvidia_nim", "generate_image", "list_nim_models", "nim_status"],
       );
 
       const image = tools.find((tool) => tool.name === "generate_image");
@@ -42,15 +42,10 @@ test("the MCP server exposes the NIM tools over stdio", async () => {
       assert.ok(image.inputSchema.properties.output_path, "generate_image needs an output_path argument");
       assert.ok(image.inputSchema.properties.filename, "generate_image needs a filename argument");
 
-      const video = tools.find((tool) => tool.name === "generate_video");
-      assert.ok(video.inputSchema.properties.image_path, "generate_video needs an image_path argument");
-      assert.ok(video.inputSchema.properties.output_path, "generate_video needs an output_path argument");
-
       const status = await client.callTool({ name: "nim_status", arguments: {} });
       assert.equal(status.isError, undefined);
       assert.match(status.content[0].text, /Base URL/);
       assert.match(status.content[0].text, /Image endpoint: POST https:\/\/ai\.api\.nvidia\.com\/v1\/genai\//);
-      assert.match(status.content[0].text, /Video endpoint: POST https:\/\/ai\.api\.nvidia\.com\/v1\/cosmos\//);
     },
     { env: { ...process.env, NIM_MEDIA_CONFIG_DIR: path.join(dir, "config") } },
   );
@@ -66,12 +61,12 @@ test("the MCP server never writes to stdout except JSON-RPC", async () => {
   );
 });
 
-test("generate_video reports a clear error when no API key is configured", async () => {
+test("generate_image reports a clear error when no API key is configured", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-mcp-nokey-"));
   await withServer(
     async (client) => {
       const result = await client.callTool({
-        name: "generate_video",
+        name: "generate_image",
         arguments: { prompt: "a cat" },
       });
       assert.equal(result.isError, true);
@@ -90,10 +85,10 @@ test("list_nim_models documents the verified endpoints", async () => {
       const result = await client.callTool({ name: "list_nim_models", arguments: {} });
       const text = result.content[0].text;
       assert.match(text, /black-forest-labs\/flux\.2-klein-4b/);
-      assert.match(text, /nvidia\/cosmos3-nano/);
-      assert.match(text, /\/v1\/cosmos\/nvidia\/cosmos3-nano/);
+      assert.match(text, /\/v1\/genai\/black-forest-labs\/flux\.2-klein-4b/);
       // Retired models must not be advertised.
       assert.ok(!text.includes("flux.1-dev"));
+      assert.ok(!text.includes("cosmos3-nano"));
     },
     { env: { ...process.env, NIM_MEDIA_CONFIG_DIR: path.join(dir, "config") } },
   );

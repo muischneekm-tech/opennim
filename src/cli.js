@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_IMAGE_MODEL,
-  DEFAULT_VIDEO_MODEL,
   configPath,
   defaultOutputDir,
   loadConfig,
@@ -690,12 +689,6 @@ async function cmdStatus(options) {
       resolveEndpoint(config.imageModel, { endpoint: config.imageEndpoint, baseUrl: config.baseUrl }).url
     }`,
   );
-  console.log(`  video model      : ${config.videoModel}`);
-  console.log(
-    `  video endpoint   : POST ${
-      resolveEndpoint(config.videoModel, { endpoint: config.videoEndpoint, baseUrl: config.baseUrl }).url
-    }`,
-  );
   console.log(`  output directory : ${defaultOutputDir(config)}`);
 
   const claudeFile =
@@ -739,7 +732,7 @@ async function cmdConfigure(options) {
 
 function printHelp() {
   console.log(
-    `opennim - NVIDIA NIM image/video generation for Claude Code and OpenCode
+    `opennim - NVIDIA NIM image generation for Claude Code and OpenCode
 
 Usage:
   opennim install [--client all|claude|opencode] [--scope user|project] [--name ${DEFAULT_NAME}]
@@ -754,7 +747,7 @@ Environment variables:
 
 After installing, tell your AI assistant:
   "Set the NVIDIA NIM API key to nvapi-..."
-It will call the configure_nvidia_nim tool, then use generate_image / generate_video.
+It will call the configure_nvidia_nim tool, then use generate_image.
 
 The MCP server runs over stdio: Claude Code and OpenCode start it automatically the first
 time a tool of it is used. "opennim ensure" repairs the registration if it is missing.`,

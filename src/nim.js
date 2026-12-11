@@ -18,10 +18,6 @@ export class NimError extends Error {
  * the endpoint path, the accepted request fields and the response shape are
  * taken from the official OpenAPI specs on build.nvidia.com.
  *
- * `bodyStyle` decides which payload builder is used:
- *   "genai"  -> POST /v1/genai/<model>   (FLUX.2 / FLUX.3 image endpoints)
- *   "cosmos" -> POST /v1/cosmos/<model>  (Cosmos3 Nano: image + video)
- *
  * Self-hosted NIM deployments (any base URL that is not api.nvidia.com) are
  * routed to the universal POST /v1/infer route instead.
  */
@@ -29,7 +25,6 @@ export const MODELS = {
   "black-forest-labs/flux.2-klein-4b": {
     kind: "image",
     endpoint: "/v1/genai/black-forest-labs/flux.2-klein-4b",
-    bodyStyle: "genai",
     // The preview API rejects unknown fields (additionalProperties: false).
     allowed: new Set([
       "prompt",
@@ -54,7 +49,6 @@ export const MODELS = {
   "black-forest-labs/flux-3-image-klein": {
     kind: "image",
     endpoint: "/v1/genai/black-forest-labs/flux-3-image-klein",
-    bodyStyle: "genai",
     allowed: new Set([
       "prompt",
       "width",
@@ -74,63 +68,16 @@ export const MODELS = {
     },
     note: "FLUX.3 [klein] Image - newest FLUX image model on build.nvidia.com.",
   },
-  "nvidia/cosmos3-nano": {
-    kind: "both",
-    endpoint: "/v1/cosmos/nvidia/cosmos3-nano",
-    bodyStyle: "cosmos",
-    allowed: new Set([
-      "model_mode",
-      "prompt",
-      "negative_prompt",
-      "resolution",
-      "num_frames",
-      "num_inference_steps",
-      "fps",
-      "guidance_scale",
-      "flow_shift",
-      "input_reference",
-    ]),
-    defaults: { resolution: "720", num_frames: 189, fps: 24, num_inference_steps: 35 },
-    constraints: {
-      resolution: {
-        values: [
-          "256",
-          "256_16_9",
-          "256_1_1",
-          "256_9_16",
-          "256_4_3",
-          "256_3_4",
-          "480",
-          "480_16_9",
-          "480_1_1",
-          "480_9_16",
-          "480_4_3",
-          "480_3_4",
-          "720",
-          "720_16_9",
-          "720_1_1",
-          "720_9_16",
-          "720_4_3",
-          "720_3_4",
-        ],
-      },
-      num_frames: { min: 25, max: 397 },
-      fps: { min: 1, max: 60 },
-      num_inference_steps: { min: 1, max: 100 },
-      guidance_scale: { min: 1, max: 7 },
-    },
-    note: "NVIDIA Cosmos3 Nano - text/image to video (VP9 MP4) and text to image (JPEG).",
-  },
 };
 
 export const DEFAULT_IMAGE_MODEL = "black-forest-labs/flux.2-klein-4b";
-export const DEFAULT_VIDEO_MODEL = "nvidia/cosmos3-nano";
 
 /** Model ids that exist in old config files but were removed from the API. */
 export const RETIRED_MODELS = new Set([
   "black-forest-labs/flux.1-dev",
   "black-forest-labs/flux.1-schnell",
   "stabilityai/stable-diffusion-3-medium",
+  "nvidia/cosmos3-nano",
   "nvidia/cosmos-predict2.5",
   "nvidia/cosmos-predict1-7b-text2world",
 ]);
@@ -190,7 +137,7 @@ export function isLocalBaseUrl(baseUrl) {
 /**
  * True when a URL/path points at the universal NIM inference route.
  * Self-hosted NIM containers serve POST /v1/infer instead of the cloud
- * model paths such as /v1/cosmos/<model> or /v1/genai/<model>.
+ * model paths such as /v1/genai/<model>.
  */
 export function isInferEndpoint(value) {
   if (!value) return false;
@@ -207,8 +154,7 @@ export function isInferEndpoint(value) {
  * Resolves the URL for one generation request.
  *
  * - explicit endpoint (full URL or path) always wins;
- * - NVIDIA cloud hosts use the model registry path
- *   (/v1/genai/<model> or /v1/cosmos/<model>);
+ * - NVIDIA cloud hosts use the model registry path (/v1/genai/<model>);
  * - any other host is treated as a self-hosted NIM and uses /v1/infer.
  *
  * Returns { url, infer, selfHosted } so the caller can add the "model"
@@ -252,11 +198,8 @@ const BASE64_KEYS = new Set([
   "base64",
   "b64_json",
   "b64_image",
-  "b64_video",
   "image_base64",
-  "video_base64",
   "image",
-  "video",
   "data",
   "content",
   "output",
@@ -267,7 +210,6 @@ const BASE64_KEYS = new Set([
 const URL_KEYS = new Set([
   "url",
   "image_url",
-  "video_url",
   "signed_url",
   "asset_url",
   "download_url",
@@ -283,13 +225,6 @@ const IMAGE_EXT = {
   "image/avif": "avif",
 };
 
-const VIDEO_EXT = {
-  "video/mp4": "mp4",
-  "video/webm": "webm",
-  "video/quicktime": "mov",
-  "video/x-msvideo": "avi",
-};
-
 export function detectMediaType(buffer) {
   if (!buffer || buffer.length < 12) return null;
   const b = buffer;
@@ -297,14 +232,11 @@ export function detectMediaType(buffer) {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
   if (b.slice(0, 4).toString("ascii") === "GIF8") return "image/gif";
   if (b.slice(0, 4).toString("ascii") === "RIFF" && b.slice(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  if (b.slice(4, 8).toString("ascii") === "ftyp") return "video/mp4";
-  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "video/webm";
-  if (b.slice(0, 4).toString("ascii") === "RIFF" && b.slice(8, 12).toString("ascii") === "AVI ") return "video/x-msvideo";
   return null;
 }
 
 export function extensionFor(mediaType, fallback = "bin") {
-  return IMAGE_EXT[mediaType] || VIDEO_EXT[mediaType] || fallback;
+  return IMAGE_EXT[mediaType] || fallback;
 }
 
 function isProbablyBase64(value) {
@@ -510,72 +442,6 @@ export function buildImageBody(params, defaults = {}, info = null) {
 }
 
 /**
- * Body for `text2image` on the cosmos endpoint.
- * The cosmos API is a discriminated union; image generation uses the
- * "text2image" mode and must not send video fields such as num_frames.
- */
-export function buildCosmosImageBody(params, defaults = {}, info = null) {
-  const body = {
-    model_mode: "text2image",
-    prompt: params.prompt,
-    resolution: params.resolution ?? defaults.resolution ?? "720_1_1",
-    num_inference_steps: params.steps ?? 50,
-  };
-
-  if (params.negative_prompt) body.negative_prompt = params.negative_prompt;
-  if (params.guidance_scale !== undefined && params.guidance_scale !== null) {
-    body.guidance_scale = params.guidance_scale;
-  }
-  if (params.extra_body && typeof params.extra_body === "object") {
-    Object.assign(body, params.extra_body);
-  }
-
-  return body;
-}
-
-/**
- * Body for the /v1/cosmos/ endpoint (Cosmos3 Nano).
- * The API is a discriminated union on "model_mode".
- */
-export function buildVideoBody(params, defaults = {}, info = null) {
-  const imageReference = params.image_path
-    ? readImageAsDataUri(params.image_path)
-    : params.input_reference || null;
-
-  const mode = imageReference ? "image2video" : "text2video";
-
-  const body = {
-    model_mode: mode,
-    prompt: params.prompt,
-  };
-
-  if (mode === "image2video") {
-    body.input_reference = imageReference;
-  }
-
-  const pick = (key, fallback) => params[key] ?? defaults[key] ?? fallback;
-
-  body.resolution = pick("resolution", info?.defaults?.resolution ?? "720");
-  body.num_frames = pick("num_frames", info?.defaults?.num_frames ?? 189);
-  body.fps = pick("fps", info?.defaults?.fps ?? 24);
-  body.num_inference_steps = pick("num_inference_steps", info?.defaults?.num_inference_steps ?? 35);
-
-  if (params.negative_prompt) body.negative_prompt = params.negative_prompt;
-  if (params.guidance_scale !== undefined && params.guidance_scale !== null) {
-    body.guidance_scale = params.guidance_scale;
-  }
-  if (params.flow_shift !== undefined && params.flow_shift !== null) {
-    body.flow_shift = params.flow_shift;
-  }
-
-  if (params.extra_body && typeof params.extra_body === "object") {
-    Object.assign(body, params.extra_body);
-  }
-
-  return body;
-}
-
-/**
  * Reads a local image file and returns it as a base64 data URI.
  */
 export function readImageAsDataUri(imagePath) {
@@ -620,22 +486,12 @@ function httpHint(status, body, { url = "", model = "" } = {}) {
       return (
         `The self-hosted NIM at ${url} returned 404. Self-hosted NIM containers serve ` +
         "POST /v1/infer - set base_url to the container root (e.g. http://localhost:8000) " +
-        "or set image_endpoint/video_endpoint to /v1/infer. Also check that the uploaded " +
-        "model name matches the model the container serves."
+        "or set image_endpoint to /v1/infer. Also check that the uploaded model name " +
+        "matches the model the container serves."
       );
     }
     if (/not found for account/i.test(body)) {
       return `This model is not enabled for your NVIDIA account. Open the model page on build.nvidia.com and click 'Get API key'.`;
-    }
-    if (/page not found/i.test(body) && /\/v1\/cosmos\//i.test(url)) {
-      return (
-        "The hosted Cosmos3-Nano preview API is not provisioned for this NVIDIA account, " +
-        "so the route does not exist yet (this is why the request returns 'page not found' " +
-        "even with a valid key). Open https://build.nvidia.com/nvidia/cosmos3-nano, " +
-        "click 'Deploy' / 'Get API key' and accept the preview terms. Alternatively run the " +
-        "Cosmos3 NIM container locally and set base_url or video_endpoint to " +
-        "http://localhost:8000/v1/infer."
-      );
     }
     if (/page not found/i.test(body)) {
       return (
@@ -681,7 +537,7 @@ export class NimClient {
   headers(extra = {}) {
     const headers = {
       "Content-Type": "application/json",
-      Accept: "application/json, image/*, video/*",
+      Accept: "application/json, image/*",
     };
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
     return { ...headers, ...extra };
@@ -721,7 +577,7 @@ export class NimClient {
 
   async #readResponse(response) {
     const contentType = (response.headers.get("content-type") || "").split(";")[0].trim();
-    if (contentType.startsWith("image/") || contentType.startsWith("video/")) {
+    if (contentType.startsWith("image/")) {
       const data = Buffer.from(await response.arrayBuffer());
       return { media: [{ data, mediaType: contentType }], json: null };
     }
@@ -771,11 +627,7 @@ export class NimClient {
         // Not media data (e.g. a text field that happened to be base64) - ignore it.
         continue;
       }
-      const hint = String(candidate.hint || "").toLowerCase();
-      const mediaType =
-        detected ||
-        candidate.mimeType ||
-        (hint.includes("video") ? "video/mp4" : "image/png");
+      const mediaType = detected || candidate.mimeType || "image/png";
       media.push({ data, mediaType });
     }
     return media;
@@ -910,31 +762,14 @@ export class NimClient {
         details: read.raw.slice(0, 500),
       });
     }
-    throw new NimError("NVIDIA NIM response contained no image or video data", {
+    throw new NimError("NVIDIA NIM response contained no image data", {
       details: JSON.stringify(read.json).slice(0, 2000),
     });
   }
 
   async generateImage(params, defaults = {}, options = {}) {
     const info = modelInfo(params.model);
-    if (info?.kind === "video") {
-      throw new NimError(`"${params.model}" generates videos - use generate_video instead.`);
-    }
-    const built =
-      info?.bodyStyle === "cosmos"
-        ? buildCosmosImageBody(params, defaults, info)
-        : buildImageBody(params, defaults, info);
-    const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
-    const result = await this.post(params.model, body, options);
-    return { ...result, dropped, clamped };
-  }
-
-  async generateVideo(params, defaults = {}, options = {}) {
-    const info = modelInfo(params.model);
-    if (info?.kind === "image") {
-      throw new NimError(`"${params.model}" generates images - use generate_image instead.`);
-    }
-    const built = buildVideoBody(params, defaults, info);
+    const built = buildImageBody(params, defaults, info);
     const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
     const result = await this.post(params.model, body, options);
     return { ...result, dropped, clamped };
@@ -943,7 +778,7 @@ export class NimClient {
 
 export function suggestFileName(kind, mediaType, index = 0, stamp = new Date()) {
   const iso = stamp.toISOString().replace(/[:.]/g, "-");
-  return `${kind}-${iso}${index ? `-${index + 1}` : ""}.${extensionFor(mediaType, kind === "video" ? "mp4" : "png")}`;
+  return `${kind}-${iso}${index ? `-${index + 1}` : ""}.${extensionFor(mediaType, "png")}`;
 }
 
 export function resolveOutputPath(outputDir, fileName) {

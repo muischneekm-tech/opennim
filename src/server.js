@@ -8,7 +8,6 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   DEFAULT_IMAGE_MODEL,
-  DEFAULT_VIDEO_MODEL,
   defaultOutputDir,
   loadConfig,
   maskKey,
@@ -18,6 +17,7 @@ import {
 import {
   NimClient,
   NimError,
+  extensionFor,
   isCloudBaseUrl,
   listModels,
   modelInfo,
@@ -27,7 +27,7 @@ import {
 } from "./nim.js";
 
 const SERVER_NAME = "opennim";
-const SERVER_VERSION = "1.2.0";
+const SERVER_VERSION = "2.0.0";
 
 function log(message) {
   // stderr only - stdout carries the JSON-RPC stream.
@@ -37,7 +37,7 @@ function log(message) {
 /**
  * Sends MCP progress notifications while a long running tool call is in
  * flight. Without them clients abort the request after their timeout
- * (often 60 seconds), which is far too short for a video generation.
+ * (often 60 seconds), which can be too short for a queued generation.
  */
 function progressReporter(extra) {
   const token = extra?._meta?.progressToken;
@@ -85,7 +85,7 @@ async function saveMedia(outputDir, kind, media, { outputName, outputPath } = {}
   const saved = [];
 
   for (const [index, item] of media.entries()) {
-    const extension = item.mediaType.startsWith("video/") ? ".mp4" : ".png";
+    const extension = `.${extensionFor(item.mediaType, "png")}`;
     let target;
 
     if (outputPath) {
@@ -134,8 +134,8 @@ export function createServer() {
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        "Generate images and videos with NVIDIA NIM (ai.api.nvidia.com). " +
-        "When the user asks for an image or a video, call generate_image or generate_video right away - " +
+        "Generate images with NVIDIA NIM (ai.api.nvidia.com). " +
+        "When the user asks for an image, call generate_image right away - " +
         "do not ask for confirmation and do not look for other tools. " +
         "If the user provides an NVIDIA API key, call configure_nvidia_nim once to store it locally. " +
         "Generated files are written to disk and their absolute path is returned. " +
@@ -156,20 +156,13 @@ export function createServer() {
           .optional()
           .describe("NVIDIA API key, usually starting with nvapi-. Leave empty to keep the current key."),
         clear_api_key: z.boolean().optional().describe("Remove the stored API key."),
-        base_url: z.string().url().optional().describe("NIM base URL, default https://ai.api.nvidia.com"),
+        base_url: z.string().url().optional().describe("NIM base URL, default https://ai.api.nvidia.com. Use a self-hosted container URL to route to /v1/infer."),
         image_model: z.string().optional().describe(`Default image model, default ${DEFAULT_IMAGE_MODEL}`),
-        video_model: z.string().optional().describe(`Default video model, default ${DEFAULT_VIDEO_MODEL}`),
         image_endpoint: z
           .string()
           .optional()
           .describe(
             "Override the image endpoint path, e.g. /v1/genai/my-model. A full URL is allowed; /v1/infer targets a self-hosted NIM.",
-          ),
-        video_endpoint: z
-          .string()
-          .optional()
-          .describe(
-            "Override the video endpoint path, e.g. /v1/cosmos/my-model. A full URL is allowed; use /v1/infer for a self-hosted Cosmos NIM.",
           ),
         output_dir: z.string().optional().describe("Folder where generated media is saved."),
         image_defaults: z
@@ -179,15 +172,6 @@ export function createServer() {
             cfg_scale: z.number().min(1).max(20).optional(),
             steps: z.number().int().min(1).max(150).optional(),
             samples: z.number().int().min(1).max(4).optional(),
-          })
-          .optional(),
-        video_defaults: z
-          .object({
-            resolution: z.string().optional(),
-            num_frames: z.number().int().min(25).max(397).optional(),
-            fps: z.number().int().min(1).max(60).optional(),
-            num_inference_steps: z.number().int().min(1).max(100).optional(),
-            guidance_scale: z.number().min(1).max(7).optional(),
           })
           .optional(),
       },
@@ -214,17 +198,9 @@ export function createServer() {
         config.imageModel = args.image_model;
         changed.push(`image_model=${config.imageModel}`);
       }
-      if (args.video_model) {
-        config.videoModel = args.video_model;
-        changed.push(`video_model=${config.videoModel}`);
-      }
       if (args.image_endpoint !== undefined) {
         config.imageEndpoint = args.image_endpoint || null;
         changed.push(`image_endpoint=${config.imageEndpoint || "default"}`);
-      }
-      if (args.video_endpoint !== undefined) {
-        config.videoEndpoint = args.video_endpoint || null;
-        changed.push(`video_endpoint=${config.videoEndpoint || "default"}`);
       }
       if (args.output_dir) {
         config.outputDir = path.resolve(args.output_dir);
@@ -233,10 +209,6 @@ export function createServer() {
       if (args.image_defaults) {
         config.imageDefaults = { ...config.imageDefaults, ...args.image_defaults };
         changed.push("image defaults updated");
-      }
-      if (args.video_defaults) {
-        config.videoDefaults = { ...config.videoDefaults, ...args.video_defaults };
-        changed.push("video defaults updated");
       }
 
       const file = await saveConfig(config);
@@ -267,18 +239,12 @@ export function createServer() {
         endpoint: config.imageEndpoint,
         baseUrl: config.baseUrl,
       });
-      const videoEndpoint = resolveEndpoint(config.videoModel, {
-        endpoint: config.videoEndpoint,
-        baseUrl: config.baseUrl,
-      });
       const text = [
         `Configured: ${key ? "yes" : "no"} (source: ${source})`,
         `API key: ${maskKey(key) || "not set"}`,
         `Base URL: ${config.baseUrl}`,
         `Image model: ${config.imageModel}`,
         `Image endpoint: POST ${imageEndpoint.url}`,
-        `Video model: ${config.videoModel}`,
-        `Video endpoint: POST ${videoEndpoint.url}`,
         `Output directory: ${defaultOutputDir(config)}`,
       ].join("\n");
       return { content: [{ type: "text", text }] };
@@ -290,7 +256,7 @@ export function createServer() {
     {
       title: "List NVIDIA NIM models",
       description:
-        "List the NVIDIA NIM image and video model identifiers that can be used as the 'model' argument, together with their endpoint and purpose.",
+        "List the NVIDIA NIM image model identifiers that can be used as the 'model' argument, together with their endpoint and purpose.",
       inputSchema: {},
     },
     async () => {
@@ -300,15 +266,9 @@ export function createServer() {
         .join("\n");
       const notes = [];
       const imageInfo = modelInfo(config.imageModel);
-      const videoInfo = modelInfo(config.videoModel);
       if (!imageInfo) {
         notes.push(
           `Note: the configured image model "${config.imageModel}" is not in the known list. It must be enabled for your NVIDIA account on build.nvidia.com.`,
-        );
-      }
-      if (!videoInfo) {
-        notes.push(
-          `Note: the configured video model "${config.videoModel}" is not in the known list. It must be enabled for your NVIDIA account on build.nvidia.com.`,
         );
       }
       const text = [
@@ -316,8 +276,7 @@ export function createServer() {
         lines,
         "",
         `Currently configured image model: ${config.imageModel}`,
-        `Currently configured video model: ${config.videoModel}`,
-        "Any other model id available in your NVIDIA build.nvidia.com account can be passed to generate_image/generate_video.",
+        "Any other image model id available in your NVIDIA build.nvidia.com account can be passed to generate_image.",
         ...notes,
       ].join("\n");
       return { content: [{ type: "text", text }] };
@@ -394,88 +353,6 @@ export function createServer() {
           });
         }
         return { content };
-      } catch (error) {
-        if (error instanceof NimError) {
-          return {
-            content: [{ type: "text", text: `NVIDIA NIM error: ${errorText(error)}` }],
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: "text", text: `Error: ${error.message}` }],
-          isError: true,
-        };
-      }
-    },
-  );
-
-  server.registerTool(
-    "generate_video",
-    {
-      title: "Generate video",
-      description:
-        "Generate a video with NVIDIA NIM from a text prompt. Call this whenever the user asks for a video. Pass image_path for image-to-video. The video is saved to disk and the absolute path is returned.",
-      inputSchema: {
-        prompt: z.string().min(1).describe("Text description of the video."),
-        model: z.string().optional().describe(`NIM video model id, e.g. ${DEFAULT_VIDEO_MODEL}`),
-        image_path: z
-          .string()
-          .optional()
-          .describe("Local image file used as the starting frame (image-to-video)."),
-        resolution: z.string().optional().describe("For example 720, 720_16_9 or 480_1_1."),
-        num_frames: z.number().int().min(25).max(397).optional(),
-        fps: z.number().int().min(1).max(60).optional(),
-        num_inference_steps: z.number().int().min(1).max(100).optional(),
-        guidance_scale: z.number().min(1).max(7).optional(),
-        negative_prompt: z.string().optional(),
-        seed: z.number().int().optional(),
-        output_dir: z.string().optional().describe("Folder for the generated file."),
-        filename: z.string().optional().describe("File name for the generated file (extension is added when missing)."),
-        output_path: z.string().optional().describe("Full path for the generated file or folder."),
-        extra_body: z.record(z.string(), z.any()).optional().describe("Extra JSON fields sent to NIM."),
-      },
-    },
-    async (args, extra) => {
-      try {
-        const config = await loadConfig();
-        const onProgress = progressReporter(extra);
-        const client = await clientFor(config, onProgress);
-        const model = args.model || config.videoModel;
-        const outputDir = args.output_dir ? path.resolve(args.output_dir) : defaultOutputDir(config);
-
-        const { media, json, dropped, clamped, warning } = await client.generateVideo(
-          { ...args, model },
-          config.videoDefaults,
-          { endpoint: config.videoEndpoint || undefined, onProgress },
-        );
-
-        if (!media.length) {
-          throw new Error(`NVIDIA NIM returned no video data. Response: ${JSON.stringify(json).slice(0, 1000)}`);
-        }
-
-        const saved = await saveMedia(outputDir, "video", media, {
-          outputName: args.filename,
-          outputPath: args.output_path,
-        });
-        const summary = saved.map((file) => `Saved ${file.path} (${file.mediaType}, ${file.bytes} bytes)`).join("\n");
-        const notes = [];
-        if (warning) {
-          notes.push(`Warning: ${warning}`);
-        }
-        if (dropped?.length) {
-          notes.push(`Ignored unsupported options for this model: ${dropped.join(", ")}`);
-        }
-        if (clamped?.length) {
-          notes.push(`Adjusted to the model limits: ${clamped.join(", ")}`);
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: [`Generated ${saved.length} video(s) with ${model}.`, summary, ...notes].join("\n"),
-            },
-          ],
-        };
       } catch (error) {
         if (error instanceof NimError) {
           return {

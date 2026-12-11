@@ -5,9 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyModelSchema,
-  buildCosmosImageBody,
   buildImageBody,
-  buildVideoBody,
   collectMediaCandidates,
   detectMediaType,
   extensionFor,
@@ -40,49 +38,45 @@ function jsonResponse(body, init = {}) {
 test("the model registry contains the endpoints verified on ai.api.nvidia.com", () => {
   assert.equal(modelInfo("black-forest-labs/flux.2-klein-4b").endpoint, "/v1/genai/black-forest-labs/flux.2-klein-4b");
   assert.equal(modelInfo("black-forest-labs/flux-3-image-klein").endpoint, "/v1/genai/black-forest-labs/flux-3-image-klein");
-  assert.equal(modelInfo("nvidia/cosmos3-nano").endpoint, "/v1/cosmos/nvidia/cosmos3-nano");
 
   // Retired models must not be advertised any more.
   assert.equal(modelInfo("black-forest-labs/flux.1-dev"), null);
+  assert.equal(modelInfo("nvidia/cosmos3-nano"), null);
   assert.equal(modelInfo("nvidia/cosmos-predict2.5"), null);
 
   const ids = listModels().map((entry) => entry.id);
-  assert.ok(ids.includes("nvidia/cosmos3-nano"));
+  assert.ok(ids.includes("black-forest-labs/flux.2-klein-4b"));
+  assert.ok(!ids.includes("nvidia/cosmos3-nano"));
 });
 
 /* --------------------------------------------------------------- routing --- */
 
 test("resolveEndpoint uses the cloud model paths on api.nvidia.com", () => {
-  const cosmos = resolveEndpoint("nvidia/cosmos3-nano", { baseUrl: "https://ai.api.nvidia.com/" });
-  assert.equal(cosmos.url, "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
-  assert.equal(cosmos.infer, false);
-  assert.equal(cosmos.selfHosted, false);
-
-  const flux = resolveEndpoint("black-forest-labs/flux.2-klein-4b", {
-    baseUrl: "https://ai.api.nvidia.com",
-  });
+  const flux = resolveEndpoint("black-forest-labs/flux.2-klein-4b", { baseUrl: "https://ai.api.nvidia.com/" });
   assert.equal(flux.url, "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b");
+  assert.equal(flux.infer, false);
+  assert.equal(flux.selfHosted, false);
 });
 
 test("resolveEndpoint switches to /v1/infer for a self-hosted base URL", () => {
-  const cosmos = resolveEndpoint("nvidia/cosmos3-nano", { baseUrl: "http://localhost:8000" });
-  assert.equal(cosmos.url, "http://localhost:8000/v1/infer");
-  assert.equal(cosmos.infer, true);
-  assert.equal(cosmos.selfHosted, true);
+  const flux = resolveEndpoint("black-forest-labs/flux.2-klein-4b", { baseUrl: "http://localhost:8000" });
+  assert.equal(flux.url, "http://localhost:8000/v1/infer");
+  assert.equal(flux.infer, true);
+  assert.equal(flux.selfHosted, true);
 
   const unknown = resolveEndpoint("my/custom-model", { baseUrl: "http://192.168.1.50:8000" });
   assert.equal(unknown.url, "http://192.168.1.50:8000/v1/infer");
 });
 
 test("resolveEndpoint honours explicit endpoints", () => {
-  const pathOnly = resolveEndpoint("nvidia/cosmos3-nano", {
+  const pathOnly = resolveEndpoint("black-forest-labs/flux.2-klein-4b", {
     baseUrl: "https://ai.api.nvidia.com",
-    endpoint: "/v1/cosmos/custom",
+    endpoint: "/v1/genai/custom",
   });
-  assert.equal(pathOnly.url, "https://ai.api.nvidia.com/v1/cosmos/custom");
+  assert.equal(pathOnly.url, "https://ai.api.nvidia.com/v1/genai/custom");
   assert.equal(pathOnly.infer, false);
 
-  const fullUrl = resolveEndpoint("nvidia/cosmos3-nano", {
+  const fullUrl = resolveEndpoint("black-forest-labs/flux.2-klein-4b", {
     baseUrl: "https://ai.api.nvidia.com",
     endpoint: "http://localhost:9000/v1/infer",
   });
@@ -90,7 +84,7 @@ test("resolveEndpoint honours explicit endpoints", () => {
   assert.equal(fullUrl.infer, true);
   assert.equal(fullUrl.selfHosted, true);
 
-  const inferPath = resolveEndpoint("nvidia/cosmos3-nano", {
+  const inferPath = resolveEndpoint("black-forest-labs/flux.2-klein-4b", {
     baseUrl: "http://localhost:8000",
     endpoint: "/v1/infer/",
   });
@@ -107,7 +101,7 @@ test("base URL helpers distinguish cloud, local and infer endpoints", () => {
   assert.equal(isLocalBaseUrl("https://example.com"), false);
   assert.equal(isInferEndpoint("http://localhost:8000/v1/infer"), true);
   assert.equal(isInferEndpoint("/v1/infer"), true);
-  assert.equal(isInferEndpoint("/v1/cosmos/nvidia/cosmos3-nano"), false);
+  assert.equal(isInferEndpoint("/v1/genai/black-forest-labs/flux.2-klein-4b"), false);
 });
 
 test("the image body only contains fields the model accepts", () => {
@@ -164,40 +158,6 @@ test("applyModelSchema still rejects values that cannot be repaired", () => {
   );
 });
 
-test("buildVideoBody uses the cosmos model_mode contract", () => {
-  const info = modelInfo("nvidia/cosmos3-nano");
-  const body = buildVideoBody({ prompt: "a flying car" }, {}, info);
-  assert.equal(body.model_mode, "text2video");
-  assert.equal(body.prompt, "a flying car");
-  assert.equal(body.resolution, "720");
-  assert.equal(body.num_frames, 189);
-  assert.equal(body.fps, 24);
-  assert.equal(body.num_inference_steps, 35);
-  assert.equal(body.input_reference, undefined);
-  assert.equal(body.mode, undefined);
-});
-
-test("buildVideoBody switches to image2video when an image is given", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-image-"));
-  const imageFile = path.join(dir, "start.png");
-  fs.writeFileSync(imageFile, PNG_BYTES);
-
-  const info = modelInfo("nvidia/cosmos3-nano");
-  const body = buildVideoBody({ prompt: "zoom in", image_path: imageFile }, {}, info);
-  assert.equal(body.model_mode, "image2video");
-  assert.ok(body.input_reference.startsWith("data:image/png;base64,"));
-});
-
-test("buildCosmosImageBody uses the text2image mode without video fields", () => {
-  const info = modelInfo("nvidia/cosmos3-nano");
-  const body = buildCosmosImageBody({ prompt: "a red apple" }, {}, info);
-  assert.equal(body.model_mode, "text2image");
-  assert.equal(body.prompt, "a red apple");
-  assert.equal(body.resolution, "720_1_1");
-  assert.equal(body.num_frames, undefined);
-  assert.equal(body.fps, undefined);
-});
-
 test("readImageAsDataUri rejects files that are not images", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nim-image-"));
   const file = path.join(dir, "note.txt");
@@ -211,24 +171,17 @@ test("readImageAsDataUri rejects files that are not images", () => {
 test("collectMediaCandidates finds base64 artifacts and urls", () => {
   const candidates = collectMediaCandidates({
     artifacts: [{ base64: PNG_BYTES.toString("base64") }],
-    video_url: "https://example.com/clip.mp4",
+    image_url: "https://example.com/image.png",
   });
   assert.equal(candidates.length, 2);
   assert.equal(candidates[0].kind, "base64");
   assert.equal(candidates[1].kind, "url");
 });
 
-test("collectMediaCandidates understands the cosmos b64_video field", () => {
-  const candidates = collectMediaCandidates({ b64_video: PNG_BYTES.toString("base64") });
-  assert.equal(candidates.length, 1);
-  assert.equal(candidates[0].kind, "base64");
-});
-
-test("detectMediaType recognises png and mp4", () => {
+test("detectMediaType recognises png and jpg", () => {
   assert.equal(detectMediaType(PNG_BYTES), "image/png");
-  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
-  assert.equal(detectMediaType(mp4), "video/mp4");
-  assert.equal(extensionFor("video/mp4"), "mp4");
+  assert.equal(extensionFor("image/png"), "png");
+  assert.equal(extensionFor("image/jpeg"), "jpg");
 });
 
 /* ---------------------------------------------------------------- client --- */
@@ -254,36 +207,16 @@ test("NimClient generates an image from a base64 artifact response", async () =>
   assert.deepEqual(media[0].data, PNG_BYTES);
 });
 
-test("NimClient posts videos to the cosmos endpoint", async () => {
-  let captured;
-  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
+test("NimClient handles binary image responses", async () => {
   const client = new NimClient({
     apiKey: "nvapi-test",
-    fetchImpl: async (url, init) => {
-      captured = { url, body: JSON.parse(init.body) };
-      return new Response(mp4, { status: 200, headers: { "content-type": "video/mp4" } });
-    },
+    fetchImpl: async () => new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } }),
   });
 
-  const { media } = await client.generateVideo({ prompt: "a flying car", model: "nvidia/cosmos3-nano" });
-  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
-  assert.equal(captured.body.model_mode, "text2video");
+  const { media } = await client.generateImage({ prompt: "a cat", model: "black-forest-labs/flux.2-klein-4b" });
   assert.equal(media.length, 1);
-  assert.equal(media[0].mediaType, "video/mp4");
-  assert.deepEqual(media[0].data, mp4);
-});
-
-test("NimClient handles binary video responses", async () => {
-  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
-  const client = new NimClient({
-    apiKey: "nvapi-test",
-    fetchImpl: async () => new Response(mp4, { status: 200, headers: { "content-type": "video/mp4" } }),
-  });
-
-  const { media } = await client.generateVideo({ prompt: "a flying car", model: "nvidia/cosmos3-nano" });
-  assert.equal(media.length, 1);
-  assert.equal(media[0].mediaType, "video/mp4");
-  assert.deepEqual(media[0].data, mp4);
+  assert.equal(media[0].mediaType, "image/png");
+  assert.deepEqual(media[0].data, PNG_BYTES);
 });
 
 test("NimClient surfaces HTTP errors with a hint", async () => {
@@ -364,13 +297,11 @@ test("NimClient explains a 404 page-not-found with the build.nvidia.com hint", a
   });
 
   await assert.rejects(
-    () => client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" }),
+    () => client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
     (error) => {
       assert.equal(error.status, 404);
-      assert.match(error.message, /POST https:\/\/ai\.api\.nvidia\.com\/v1\/cosmos\/nvidia\/cosmos3-nano/);
+      assert.match(error.message, /POST https:\/\/ai\.api\.nvidia\.com\/v1\/genai\/black-forest-labs\/flux\.2-klein-4b/);
       assert.match(error.hint, /build\.nvidia\.com/);
-      assert.match(error.hint, /cosmos3-nano/);
-      assert.match(error.hint, /\/v1\/infer/);
       return true;
     },
   );
@@ -382,17 +313,16 @@ test("NimClient posts to /v1/infer for a self-hosted NIM without a key", async (
     baseUrl: "http://localhost:8000",
     fetchImpl: async (url, init) => {
       captured = { url, headers: init.headers, body: JSON.parse(init.body) };
-      return jsonResponse({ b64_video: PNG_BYTES.toString("base64") });
+      return jsonResponse({ artifacts: [{ base64: PNG_BYTES.toString("base64"), finishReason: "SUCCESS" }] });
     },
   });
 
-  const { media } = await client.generateVideo({
-    prompt: "a flying car",
-    model: "nvidia/cosmos3-nano",
+  const { media } = await client.generateImage({
+    prompt: "a cat",
+    model: "black-forest-labs/flux.2-klein-4b",
   });
   assert.equal(captured.url, "http://localhost:8000/v1/infer");
-  assert.equal(captured.body.model, "nvidia/cosmos3-nano");
-  assert.equal(captured.body.model_mode, "text2video");
+  assert.equal(captured.body.model, "black-forest-labs/flux.2-klein-4b");
   assert.equal(captured.headers.Authorization, undefined);
   assert.equal(media.length, 1);
 });
@@ -403,16 +333,16 @@ test("NimClient uses an explicit endpoint override", async () => {
     apiKey: "nvapi-test",
     fetchImpl: async (url, init) => {
       captured = { url, body: JSON.parse(init.body) };
-      return jsonResponse({ b64_image: PNG_BYTES.toString("base64") });
+      return jsonResponse({ artifacts: [{ base64: PNG_BYTES.toString("base64"), finishReason: "SUCCESS" }] });
     },
   });
 
   await client.generateImage(
-    { prompt: "a cat", model: "nvidia/cosmos3-nano" },
+    { prompt: "a cat", model: "black-forest-labs/flux.2-klein-4b" },
     {},
-    { endpoint: "/v1/cosmos/custom" },
+    { endpoint: "/v1/genai/custom" },
   );
-  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/cosmos/custom");
+  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/genai/custom");
 });
 
 test("NimClient still requires an API key for the cloud API", () => {
@@ -433,69 +363,14 @@ test("NimClient wraps connection failures in a NimError", async () => {
   });
 
   await assert.rejects(
-    () => client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" }),
+    () => client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
     (error) => {
       assert.ok(error instanceof NimError);
       assert.match(error.message, /Could not reach the NIM endpoint/);
       assert.match(error.message, /ECONNREFUSED/);
-      assert.match(error.message, /\/v1\/cosmos\/nvidia\/cosmos3-nano/);
       assert.match(error.hint, /base_url/);
       return true;
     },
-  );
-});
-
-test("NimClient explains the self-hosted /v1/infer route on 404", async () => {
-  const client = new NimClient({
-    apiKey: "nvapi-test",
-    baseUrl: "http://localhost:8000",
-    fetchImpl: async () => new Response("404 page not found", { status: 404 }),
-  });
-
-  await assert.rejects(
-    () => client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" }),
-    (error) => {
-      assert.equal(error.status, 404);
-      assert.match(error.message, /POST http:\/\/localhost:8000\/v1\/infer/);
-      assert.match(error.hint, /Self-hosted NIM/);
-      assert.match(error.hint, /\/v1\/infer/);
-      return true;
-    },
-  );
-});
-
-test("NimClient can generate an image with the cosmos model", async () => {
-  let captured;
-  const client = new NimClient({
-    apiKey: "nvapi-test",
-    fetchImpl: async (url, init) => {
-      captured = { url, body: JSON.parse(init.body) };
-      return jsonResponse({ b64_image: PNG_BYTES.toString("base64") });
-    },
-  });
-
-  const { media } = await client.generateImage({
-    prompt: "a red apple",
-    model: "nvidia/cosmos3-nano",
-  });
-  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
-  assert.equal(captured.body.model_mode, "text2image");
-  assert.equal(captured.body.num_frames, undefined);
-  assert.equal(media.length, 1);
-  assert.equal(media[0].mediaType, "image/png");
-});
-
-test("NimClient refuses to mix image and video models", async () => {
-  const client = new NimClient({
-    apiKey: "nvapi-test",
-    fetchImpl: async () => {
-      throw new Error("must not send a request");
-    },
-  });
-
-  await assert.rejects(
-    () => client.generateVideo({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
-    /use generate_image/,
   );
 });
 
@@ -511,7 +386,7 @@ test("NimClient polls asynchronous jobs until media is ready", async () => {
     },
   });
 
-  const { media } = await client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" });
+  const { media } = await client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" });
   assert.equal(calls, 2);
   assert.equal(media.length, 1);
   assert.equal(media[0].mediaType, "image/png");
@@ -533,7 +408,7 @@ test("NimClient reports progress while polling", async () => {
     },
   });
 
-  await client.generateVideo({ prompt: "x", model: "nvidia/cosmos3-nano" });
+  await client.generateImage({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" });
   assert.ok(updates.length >= 1, "no progress notification was sent");
   assert.match(updates[0].message, /Waiting for the NVIDIA NIM job/);
 });
