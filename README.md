@@ -130,6 +130,7 @@ Video models (default `nvidia/cosmos3-nano`):
 
 - `nvidia/cosmos3-nano` – `POST /v1/cosmos/nvidia/cosmos3-nano`, body uses `model_mode`
   (`text2video`, `image2video` or `text2image`). Responses contain `b64_video` or `b64_image`.
+  `generate_image` uses the `text2image` mode automatically.
 
 Retired models are rejected by NVIDIA and are no longer listed: `black-forest-labs/flux.1-dev`
 and `flux.1-schnell` (HTTP 410 since 2026-12-06) as well as

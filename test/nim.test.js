@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyModelSchema,
+  buildCosmosImageBody,
   buildImageBody,
   buildVideoBody,
   collectMediaCandidates,
@@ -121,6 +122,16 @@ test("buildVideoBody switches to image2video when an image is given", () => {
   const body = buildVideoBody({ prompt: "zoom in", image_path: imageFile }, {}, info);
   assert.equal(body.model_mode, "image2video");
   assert.ok(body.input_reference.startsWith("data:image/png;base64,"));
+});
+
+test("buildCosmosImageBody uses the text2image mode without video fields", () => {
+  const info = modelInfo("nvidia/cosmos3-nano");
+  const body = buildCosmosImageBody({ prompt: "a red apple" }, {}, info);
+  assert.equal(body.model_mode, "text2image");
+  assert.equal(body.prompt, "a red apple");
+  assert.equal(body.resolution, "720_1_1");
+  assert.equal(body.num_frames, undefined);
+  assert.equal(body.fps, undefined);
 });
 
 test("readImageAsDataUri rejects files that are not images", () => {
@@ -296,6 +307,41 @@ test("NimClient explains a 404 page-not-found with the build.nvidia.com hint", a
       assert.match(error.hint, /cosmos3-nano/);
       return true;
     },
+  );
+});
+
+test("NimClient can generate an image with the cosmos model", async () => {
+  let captured;
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async (url, init) => {
+      captured = { url, body: JSON.parse(init.body) };
+      return jsonResponse({ b64_image: PNG_BYTES.toString("base64") });
+    },
+  });
+
+  const { media } = await client.generateImage({
+    prompt: "a red apple",
+    model: "nvidia/cosmos3-nano",
+  });
+  assert.equal(captured.url, "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano");
+  assert.equal(captured.body.model_mode, "text2image");
+  assert.equal(captured.body.num_frames, undefined);
+  assert.equal(media.length, 1);
+  assert.equal(media[0].mediaType, "image/png");
+});
+
+test("NimClient refuses to mix image and video models", async () => {
+  const client = new NimClient({
+    apiKey: "nvapi-test",
+    fetchImpl: async () => {
+      throw new Error("must not send a request");
+    },
+  });
+
+  await assert.rejects(
+    () => client.generateVideo({ prompt: "x", model: "black-forest-labs/flux.2-klein-4b" }),
+    /use generate_image/,
   );
 });
 

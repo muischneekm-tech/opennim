@@ -407,6 +407,30 @@ export function buildImageBody(params, defaults = {}, info = null) {
 }
 
 /**
+ * Body for `text2image` on the cosmos endpoint.
+ * The cosmos API is a discriminated union; image generation uses the
+ * "text2image" mode and must not send video fields such as num_frames.
+ */
+export function buildCosmosImageBody(params, defaults = {}, info = null) {
+  const body = {
+    model_mode: "text2image",
+    prompt: params.prompt,
+    resolution: params.resolution ?? defaults.resolution ?? "720_1_1",
+    num_inference_steps: params.steps ?? 50,
+  };
+
+  if (params.negative_prompt) body.negative_prompt = params.negative_prompt;
+  if (params.guidance_scale !== undefined && params.guidance_scale !== null) {
+    body.guidance_scale = params.guidance_scale;
+  }
+  if (params.extra_body && typeof params.extra_body === "object") {
+    Object.assign(body, params.extra_body);
+  }
+
+  return body;
+}
+
+/**
  * Body for the /v1/cosmos/ endpoint (Cosmos3 Nano).
  * The API is a discriminated union on "model_mode".
  */
@@ -738,7 +762,13 @@ export class NimClient {
 
   async generateImage(params, defaults = {}, options = {}) {
     const info = modelInfo(params.model);
-    const built = buildImageBody(params, defaults, info);
+    if (info?.kind === "video") {
+      throw new NimError(`"${params.model}" generates videos - use generate_video instead.`);
+    }
+    const built =
+      info?.bodyStyle === "cosmos"
+        ? buildCosmosImageBody(params, defaults, info)
+        : buildImageBody(params, defaults, info);
     const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
     const result = await this.post(params.model, body, options);
     return { ...result, dropped, clamped };
@@ -746,6 +776,9 @@ export class NimClient {
 
   async generateVideo(params, defaults = {}, options = {}) {
     const info = modelInfo(params.model);
+    if (info?.kind === "image") {
+      throw new NimError(`"${params.model}" generates images - use generate_image instead.`);
+    }
     const built = buildVideoBody(params, defaults, info);
     const { body, dropped, clamped } = applyModelSchema(built, { ...(info || {}), id: params.model });
     const result = await this.post(params.model, body, options);
