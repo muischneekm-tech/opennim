@@ -1,17 +1,17 @@
-# nim-gen
+# nim-mcp
 
-[![npm version](https://img.shields.io/npm/v/nim-gen.svg)](https://www.npmjs.com/package/nim-gen)
-[![npm downloads](https://img.shields.io/npm/dm/nim-gen.svg)](https://www.npmjs.com/package/nim-gen)
-[![CI](https://github.com/muischneekm-tech/nim-gen/actions/workflows/ci.yml/badge.svg)](https://github.com/muischneekm-tech/nim-gen/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/nim-mcp.svg)](https://www.npmjs.com/package/nim-mcp)
+[![npm downloads](https://img.shields.io/npm/dm/nim-mcp.svg)](https://www.npmjs.com/package/nim-mcp)
+[![CI](https://github.com/muischneekm-tech/nim-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/muischneekm-tech/nim-mcp/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![GitHub](https://img.shields.io/badge/github-muischneekm-tech%2Fnim-gen-181717?logo=github)](https://github.com/muischneekm-tech/nim-gen)
+[![GitHub](https://img.shields.io/badge/github-muischneekm-tech%2Fnim-mcp-181717?logo=github)](https://github.com/muischneekm-tech/nim-mcp)
 
 NVIDIA NIM image generation MCP server for **Claude Code** and **OpenCode** (`https://ai.api.nvidia.com`) – including FLUX.2 and FLUX.3 image models.
 
 The AI can also **store your NVIDIA API key for you**: just tell the assistant
 *"set the NVIDIA NIM API key to nvapi-…"* and it calls the `configure_nvidia_nim` tool.
 
-**Source code & docs:** <https://github.com/muischneekm-tech/nim-gen>
+**Source code & docs:** <https://github.com/muischneekm-tech/nim-mcp>
 
 ---
 
@@ -19,7 +19,7 @@ The AI can also **store your NVIDIA API key for you**: just tell the assistant
 
 ```bash
 # 1. install the package globally
-npm install -g nim-gen
+npm install -g nim-mcp
 
 # 2. register the MCP server with Claude Code and OpenCode
 opennim install --client all --scope user
@@ -30,17 +30,17 @@ install scripts after they were approved**. If the postinstall did not run, use 
 
 ```bash
 # one command that also approves the install script (npm 11+)
-npm install -g --allow-scripts=nim-gen nim-gen
+npm install -g --allow-scripts=nim-mcp nim-mcp
 
 # or approve once for your user account
-npm config set allow-scripts=nim-gen --location=user
-npm install -g nim-gen
+npm config set allow-scripts=nim-mcp --location=user
+npm install -g nim-mcp
 ```
 
 No global install and no script permission needed – this runs the installer straight away:
 
 ```bash
-npx -y nim-gen install --client all --scope user
+npx -y nim-mcp install --client all --scope user
 ```
 
 Options:

@@ -42,9 +42,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/muischneekm-tech/nim-gen.git"
+    "url": "git+https://github.com/muischneekm-tech/nim-mcp.git"
   },
-  "homepage": "https://github.com/muischneekm-tech/nim-gen#readme",
+  "homepage": "https://github.com/muischneekm-tech/nim-mcp#readme",
   "bugs": {
     "url": "https://github.com/muischneekm-tech/opennim/issues"
   },
