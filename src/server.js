@@ -27,7 +27,7 @@ import {
 } from "./nim.js";
 
 const SERVER_NAME = "opennim";
-const SERVER_VERSION = "2.0.0";
+const SERVER_VERSION = "2.0.1";
 
 function log(message) {
   // stderr only - stdout carries the JSON-RPC stream.

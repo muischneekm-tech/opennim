@@ -49,7 +49,7 @@ export async function startPerchanceServer() {
       res.end(
         JSON.stringify({
           ok: true,
-          service: "nim-gen perchance api",
+          service: "nim-mcp perchance api",
           model,
           baseUrl,
         }),
@@ -141,7 +141,7 @@ export async function startPerchanceServer() {
 
   server.listen(PORT, HOST, () => {
     console.log(
-      `[nim-gen] Perchance-compatible image API listening on http://${HOST}:${PORT}`,
+      `[nim-mcp] Perchance-compatible image API listening on http://${HOST}:${PORT}`,
     );
     console.log(`  model : ${model}`);
     console.log(`  base  : ${baseUrl}`);
