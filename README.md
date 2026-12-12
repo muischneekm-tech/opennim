@@ -220,6 +220,11 @@ node src/cli.js install --client all --scope user
 - `extra_body` lets you pass model specific fields that are not exposed as dedicated arguments.
   Fields the selected model does not support are dropped and reported in the tool output.
 
+## Thanks
+Nvidia Nim
+Opencode
+Github
+
 ## License
 
 MIT
