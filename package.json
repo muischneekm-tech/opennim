@@ -46,7 +46,7 @@
   },
   "homepage": "https://github.com/muischneekm-tech/nim-mcp#readme",
   "bugs": {
-    "url": "https://github.com/muischneekm-tech/opennim/issues"
+    "url": "https://github.com/muischneekm-tech/nim-mcp/issues"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
