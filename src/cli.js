@@ -14,6 +14,7 @@ import {
   saveConfig,
 } from "./config.js";
 import { isCloudBaseUrl, resolveEndpoint } from "./nim.js";
+import { startPerchanceServer } from "./perchance-server.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(HERE, "server.js");
@@ -740,10 +741,13 @@ Usage:
   opennim uninstall [--client all|claude|opencode] [--scope user|project]
   opennim status
   opennim configure --api-key <nvapi-key> | --clear
+  opennim serve [--port PORT] [--host HOST]
 
 Environment variables:
   NVIDIA_API_KEY       used when no key is stored in the config file
   NIM_MEDIA_CONFIG_DIR use a custom config directory
+  NIM_PERCHANCE_PORT   port for the Perchance-compatible HTTP API (default 3737)
+  NIM_PERCHANCE_HOST   host for the Perchance-compatible HTTP API (default 127.0.0.1)
 
 After installing, tell your AI assistant:
   "Set the NVIDIA NIM API key to nvapi-..."
@@ -781,6 +785,10 @@ async function main() {
     case "configure":
     case "config":
       await cmdConfigure(options);
+      break;
+    case "serve":
+    case "server":
+      await startPerchanceServer();
       break;
     case "help":
     default:

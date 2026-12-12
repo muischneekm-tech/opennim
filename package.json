@@ -1,5 +1,5 @@
 {
-  "name": "nim-gen",
+  "name": "nim-mcp",
   "version": "2.0.0",
   "description": "NVIDIA NIM image generation MCP server for Claude Code and OpenCode, with an npm installer that registers itself automatically.",
   "type": "module",
@@ -37,8 +37,7 @@
     "scripts/",
     "README.md",
     "LICENSE"
-  ],
-  "publishConfig": {
+  ],  "publishConfig": {
     "access": "public"
   },
   "repository": {

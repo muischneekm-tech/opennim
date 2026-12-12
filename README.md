@@ -58,6 +58,7 @@ opennim status      # show key status and registration
 opennim configure --api-key nvapi-...   # store the key from the shell
 opennim configure --clear              # remove the stored key
 opennim uninstall --client all --scope user
+opennim serve          # start Perchance-compatible HTTP image API (default http://127.0.0.1:3737)
 ```
 
 ## Giving the AI the API key
